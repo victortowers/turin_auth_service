@@ -1,12 +1,6 @@
 name: Strix Pentesting
 
 on:
-  push:
-    branches:
-      - dev
-      - staging
-      - master
-
   workflow_dispatch:
 
 env:
