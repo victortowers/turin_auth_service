@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field, ConfigDict
 
 import firebase_admin
 import datetime
+import hashlib
 import dotenv
 import time
 import json
@@ -76,6 +77,9 @@ def session_login(payload: LoginRequest, response: Response):
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=session_cookie, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
+        
+        user_id = decoded_claims.get("uid", "None")
+
         return {"status": "200 OK"}
 
     except auth.InvalidIdTokenError:
