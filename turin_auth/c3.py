@@ -78,7 +78,7 @@ def session_login(payload: LoginRequest, response: Response):
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=session_cookie, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
         
-        user_id = id_token.get("uid", "None")
+        user_id = session_cookie.get("uid", "None")
 
         return {"status": "200 OK"}
 
