@@ -1,4 +1,5 @@
-from fastapi import FastAPI, HTTPException, Response, Cookie, status, Depends
+from fastapi import FastAPI, HTTPException, Response, Cookie, status, Depends, Request
+from fastapi.responses import JSONResponse
 from firebase_admin import auth, exceptions, credentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict
@@ -79,7 +80,6 @@ def session_login(payload: LoginRequest, response: Response):
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=session_cookie, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
         
-        user_id = session_cookie.get("uid", "None")
         cookie_uuid = str(uuid.uuid4())
         print(cookie_uuid)
 
