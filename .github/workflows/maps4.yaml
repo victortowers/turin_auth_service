@@ -234,6 +234,8 @@ jobs:
         run: |
           set -Eeuo pipefail
           pmtiles extract https://overturemaps-extras-us-west-2.s3.amazonaws.com/tiles/2026-11-18.0/buildings.pmtiles data/spy.pmtiles --region=turin_build/shape.geojson
+          pmtiles cluster data/spx.pmtiles
+          pmtiles cluster data/spy.pmtiles
           pmtiles merge data/spx.pmtiles data/spy.pmtiles data/sp.pmtiles
           pmtiles cluster data/sp.pmtiles
           pmtiles show data/sp.pmtiles --header-json
