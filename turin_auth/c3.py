@@ -3,6 +3,9 @@ from fastapi.responses import JSONResponse
 from firebase_admin import auth, exceptions, credentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict
+from contextlib import asynccontextmanager
+from psycopg_pool import ConnectionPool
+from psycopg.rows import dict_row
 
 import firebase_admin
 import datetime
@@ -23,11 +26,25 @@ if not service_account_str:
 service_account_info = json.loads(service_account_str)
 cred = credentials.Certificate(service_account_info)
 os.environ["GOOGLE_CLOUD_PROJECT"] = "turinflow-app"
+DB_STRING = os.getenv("DB_STRING")
 
+if not DB_STRING:
+    print("Unable to load Environment Variables. May not start correctly.")
 if not firebase_admin._apps:
     firebase_admin.initialize_app(cred)
 
-app = FastAPI()
+@asynccontextmanager
+async def lifespaned(app: FastAPI):
+    pooled.open()
+
+    try:
+        yield
+    finally:
+        pooled.close()
+
+
+app = FastAPI(redirect_slashes=False, lifespan=lifespaned)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -61,6 +78,15 @@ async def csrf_protection(request: Request, call_next):
 
     return await call_next(request)
 
+pooled = ConnectionPool(
+    conninfo=os.environ["DB_STRING"],
+    min_size=1,
+    max_size=2,
+    timeout=5,
+    check=ConnectionPool.check_connection,
+    open=False,
+)
+
 class LoginRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     id_token: str = Field(..., alias="idToken")
@@ -79,7 +105,7 @@ def session_login(payload: LoginRequest, response: Response):
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=session_cookie, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
-        
+
         cookie_uuid = str(uuid.uuid4())
         print(cookie_uuid)
 
@@ -166,3 +192,15 @@ def return_health():
 @app.get("/maps/tile")
 def get_tile():
     return {"message": "This endpoint is not yet operational."}
+
+@app.post("/user/create")
+def create_user():
+    return "Hi"
+
+@app.get("/health/1")
+def test_sql():
+    with pooled.connection() as conn:
+        resulted = conn.execute("SELECT * FROM public.test;").fetchall()
+
+    print(resulted)
+    return resulted
