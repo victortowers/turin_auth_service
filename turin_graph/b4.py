@@ -262,6 +262,19 @@ async def require_auth(
             detail="Invalid session",
         ) from None
 
+def find_closest_node(lat, lon):
+    lat_rad = np.radians(lat)
+    lon_rad = np.radians(lon)
+
+    distances = np.sqrt(
+        (np.radians(coordinates[:, 0]) - lat_rad) ** 2
+        + (np.radians(coordinates[:, 1]) - lon_rad) ** 2
+    )
+
+    closest_index = np.argmin(distances)
+    closest_node_id = node_ids[closest_index]
+
+    return closest_node_id
 
 @app.post(
     "/routing",
