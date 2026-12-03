@@ -223,7 +223,7 @@ jobs:
           test -s data/spx.pmtiles
           # An existing but truncated archive is worth catching before the
           # inspect/verify steps, where the error is harder to read.
-          test "$(stat -c%s data/sp.pmtiles)" -gt 1000
+          test "$(stat -c%s data/spx.pmtiles)" -gt 1000
           echo "Generated archive:"
           ls -lh data/spx.pmtiles
       # --------------------------------------------------
