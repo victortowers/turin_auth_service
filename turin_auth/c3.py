@@ -26,10 +26,10 @@ if not service_account_str:
 service_account_info = json.loads(service_account_str)
 cred = credentials.Certificate(service_account_info)
 os.environ["GOOGLE_CLOUD_PROJECT"] = "turinflow-app"
-#DB_STRING = os.getenv("DB_STRING")
+DB_STRING = os.getenv("DB_STRING")
 
-#if not DB_STRING:
-#    print("Unable to load Environment Variables. May not start correctly.")
+if not DB_STRING:
+    print("Unable to load Environment Variables. May not start correctly.")
 if not firebase_admin._apps:
     firebase_admin.initialize_app(cred)
 
