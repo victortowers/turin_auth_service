@@ -122,7 +122,7 @@ def session_login(payload: LoginRequest, response: Response):
         expired_in = datetime.timedelta(days=7)
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
         claimed = auth.verify_session_cookie(session_cookie)
-        ad1 = encrypt(session_cookie)
+        ad1 = encrypt(session_cookie).hex()
         with pooled.connection() as conn:
             conn.execute("INSERT INTO sessions (user_id, session_id, expiry) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days')", (claimed.get('uid', 'none'), ad1,))
 
@@ -141,15 +141,10 @@ def session_login(payload: LoginRequest, response: Response):
 def session_logout(response: Response, turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session")):
     response.delete_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", httponly=True, secure=True, samesite="lax")
 
-    if turin_session:
-        try:
-            decoded_claims = auth.verify_session_cookie(turin_session)
-            auth.revoke_refresh_tokens(decoded_claims.get("sub", "None"))
+    with pooled.connection() as conn:
+        conn.execute("DELETE FROM sessions WHERE session_id = %s;", (turin_session,))
 
-        except (auth.InvalidSessionCookieError, exceptions.FirebaseError):
-            pass
-
-        return {"status": "200 OK", "message": "Logged out"}
+    return {"status": "200 OK", "message": "Logged out"}
 
 async def require_auth(
     session_cookie: str | None = Cookie(
@@ -185,7 +180,8 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         raise HTTPException(status_code=401,detail="Not authenticated")
 
     try:
-        claims = auth.verify_session_cookie(turin_session)
+        turin_sessioned = decrypt(bytes.fromhex(turin_session))
+        claims = auth.verify_session_cookie(turin_sessioned)
     except (
         auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
     ):
