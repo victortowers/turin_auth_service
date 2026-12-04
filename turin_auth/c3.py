@@ -161,7 +161,7 @@ async def require_auth(
 
     try:
         return auth.verify_session_cookie(
-            session_cookie,
+            decrypt(bytes.fromhex(session_cookie)),
         )
     except Exception:
         print("Firebase session-cookie verification failed")
