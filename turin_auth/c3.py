@@ -31,11 +31,13 @@ os.environ["GOOGLE_CLOUD_PROJECT"] = "turinflow-app"
 if not firebase_admin._apps:
     firebase_admin.initialize_app(cred)
 
-ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY")
+HEX_KEY = os.getenv("ENCRYPTION_KEY")
+ENCRYPTION_KEY = bytes.fromhex(HEX_KEY)
+
 VERSION = os.getenv("VERSION")
 DB_2 = os.getenv("DB_STRING2")
 
-if VERSION or ENCRYPTION_KEY or DB_2 is None:
+if VERSION or HEX_KEY or DB_2 is None:
     print("Environment Variable(s) not found. The app may not start correctly.")
 
 print("Utilizing Version", VERSION, "of key for all encryption operations. All encryption operations will be done utilizing this key.")
