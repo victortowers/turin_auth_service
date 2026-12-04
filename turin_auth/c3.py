@@ -194,7 +194,7 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
 
     return {
         "message": "Hello, " + claims.get("name", "User") + "!",
-        "uid": claims("uid", "None"),
+        "uid": claims.get("uid", "None"),
         "email": claims.get("email", "None"),
         "email_verified": claims.get("email_verified", "None"),
         "login_method": claims.get("firebase", {}).get("sign_in_provider", None),
