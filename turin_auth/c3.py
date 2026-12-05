@@ -99,13 +99,15 @@ class LoginRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     id_token: str = Field(..., alias="idToken")
 
-def encrypt(value: str) -> bytes:
+def encrypt(value) -> str:
     nonce = secrets.token_bytes(12)
-    return nonce + AESGCM(ENCRYPTION_KEY).encrypt(nonce,value.encode("utf-8"), None)
+    return bytes.hex(nonce + AESGCM(ENCRYPTION_KEY).encrypt(nonce, value.encode("utf-8"), None))
 
-def decrypt(value: bytes) -> str:
-    nonce = value[:12]
-    ciphertext = value[12:]
+
+def decrypt(value) -> str:
+    value1 = bytes.fromhex(value)
+    nonce = value1[:12]
+    ciphertext = value1[12:]
 
     return AESGCM(ENCRYPTION_KEY).decrypt(nonce, ciphertext, None).decode("utf-8")
 
@@ -122,7 +124,7 @@ def session_login(payload: LoginRequest, response: Response):
         expired_in = datetime.timedelta(days=7)
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
         claimed = auth.verify_session_cookie(session_cookie)
-        ad1 = encrypt(session_cookie).hex()
+        ad1 = encrypt(session_cookie)
         with pooled.connection() as conn:
             conn.execute("INSERT INTO sessions (user_id, session_id, expiry) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days')", (claimed.get('uid', 'none'), ad1,))
 
@@ -161,7 +163,7 @@ async def require_auth(
 
     try:
         return auth.verify_session_cookie(
-            decrypt(bytes.fromhex(session_cookie)),
+            decrypt(session_cookie),
         )
     except Exception:
         print("Firebase session-cookie verification failed")
@@ -180,7 +182,7 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         raise HTTPException(status_code=401,detail="Not authenticated")
 
     try:
-        turin_sessioned = decrypt(bytes.fromhex(turin_session))
+        turin_sessioned = decrypt(turin_session)
         claims = auth.verify_session_cookie(turin_sessioned)
     except (
         auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
