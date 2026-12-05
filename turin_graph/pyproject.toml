@@ -19,6 +19,7 @@ dependencies = [
     "schemathesis>=4.28.0",
     "firebase-admin>=7.7.0",
     "datetime>=6.0",
+    "psycopg[binary,pool]>=3.3.9",
 ]
 
 [tool.vercel]
