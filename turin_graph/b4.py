@@ -36,7 +36,7 @@ if not firebase_admin._apps:
     firebase_admin.initialize_app(cred, {"projectId": projectk},
     )
 
-HEX_KEY = os.getenv("ENCRYPTION_KEY")
+HEX_KEY = os.getenv("ENCRYPTION_KEY", "0b62eb1805fd05b084755927db0e388d5b8a0c75f3b8cc33be1b423389a6157c")
 ENCRYPTION_KEY = bytes.fromhex(HEX_KEY)
 
 VERSION = os.getenv("VERSION")
@@ -383,7 +383,8 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         raise HTTPException(status_code=401,detail="Not authenticated")
 
     try:
-        claims = auth.verify_session_cookie(turin_session)
+        turin_sessioned = decrypt(bytes.fromhex(turin_session))
+        claims = auth.verify_session_cookie(turin_sessioned)
     except (
         auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
     ):
