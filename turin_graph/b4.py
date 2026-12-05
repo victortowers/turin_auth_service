@@ -1,6 +1,9 @@
 from fastapi import FastAPI, HTTPException, Response, Cookie, status, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse, JSONResponse
+from fastapi.responses import JSONResponse
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from contextlib import asynccontextmanager
+from psycopg_pool import ConnectionPool
 from firebase_admin import auth, exceptions, credentials
 from pydantic import BaseModel, Field, ConfigDict
 from time import monotonic
@@ -8,30 +11,12 @@ import scipy.sparse as sp
 import firebase_admin
 import numpy as np
 import datetime
+import secrets
 import dotenv
 import heapq
 import math
 import json
 import time
-import os
-
-from fastapi import FastAPI, HTTPException, Response, Cookie, status, Depends, Request
-from fastapi.responses import JSONResponse
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from firebase_admin import auth, exceptions, credentials
-from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field, ConfigDict
-from contextlib import asynccontextmanager
-from psycopg_pool import ConnectionPool
-from psycopg.rows import dict_row
-
-import firebase_admin
-import datetime
-import secrets
-import dotenv
-import time
-import json
-import uuid
 import os
 
 dotenv.load_dotenv()
@@ -57,7 +42,7 @@ ENCRYPTION_KEY = bytes.fromhex(HEX_KEY)
 VERSION = os.getenv("VERSION")
 DB_2 = os.getenv("DB_STRING2")
 
-if VERSION or HEX_KEY or DB_2 is None:
+if VERSION is None:
     print("Environment Variable(s) not found. The app may not start correctly.")
 
 print("Utilizing Version", VERSION, "of key for all encryption operations. All encryption operations will be done utilizing this key.")

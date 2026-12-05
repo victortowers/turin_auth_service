@@ -15,12 +15,11 @@ dependencies = [
     "numpy>=2.5",
     "scipy>=1.18",
     "pathlib>=1.0.1",
-    "pytest>=9.1.1",
-    "schemathesis>=4.28.0",
     "firebase-admin>=7.7.0",
     "datetime>=6.0",
     "psycopg[binary,pool]>=3.3.9",
+    "cryptography>=50.0.2",
 ]
 
 [tool.vercel]
-entrypoint = "b2:app"
+entrypoint = "b4:app"
