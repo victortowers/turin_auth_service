@@ -204,15 +204,3 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
 @app.get("/health")
 def return_health():
     return {"message": "200 OK"}
-
-@app.post("/user/create")
-def create_user():
-    return "Hi"
-
-@app.get("/health/1")
-def test_sql():
-    with pooled.connection() as conn:
-        resulted = conn.execute("SELECT * FROM public.test;").fetchall()
-
-    print(resulted)
-    return resulted

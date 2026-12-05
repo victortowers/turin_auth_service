@@ -15,6 +15,25 @@ import json
 import time
 import os
 
+from fastapi import FastAPI, HTTPException, Response, Cookie, status, Depends, Request
+from fastapi.responses import JSONResponse
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from firebase_admin import auth, exceptions, credentials
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, ConfigDict
+from contextlib import asynccontextmanager
+from psycopg_pool import ConnectionPool
+from psycopg.rows import dict_row
+
+import firebase_admin
+import datetime
+import secrets
+import dotenv
+import time
+import json
+import uuid
+import os
+
 dotenv.load_dotenv()
 service_account_str = os.getenv("SERVICE_CREDENTIALS")
 
@@ -32,16 +51,45 @@ if not firebase_admin._apps:
     firebase_admin.initialize_app(cred, {"projectId": projectk},
     )
 
-app = FastAPI()
+HEX_KEY = os.getenv("ENCRYPTION_KEY")
+ENCRYPTION_KEY = bytes.fromhex(HEX_KEY)
+
+VERSION = os.getenv("VERSION")
+DB_2 = os.getenv("DB_STRING2")
+
+if VERSION or HEX_KEY or DB_2 is None:
+    print("Environment Variable(s) not found. The app may not start correctly.")
+
+print("Utilizing Version", VERSION, "of key for all encryption operations. All encryption operations will be done utilizing this key.")
+
+pooled = ConnectionPool(
+    conninfo=DB_2,
+    min_size=1,
+    max_size=2,
+    timeout=5,
+    check=ConnectionPool.check_connection,
+    open=True,
+)
+
+@asynccontextmanager
+async def lifespaned(app: FastAPI):
+    pooled.open()
+
+    try:
+        yield
+    finally:
+        pooled.close()
+
+
+app = FastAPI(redirect_slashes=False, lifespan=lifespaned)
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "https://turinflow.com.br",
-
     ],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_methods=["POST", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 
@@ -66,6 +114,20 @@ async def csrf_protection(request: Request, call_next):
             )
 
     return await call_next(request)
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    id_token: str = Field(..., alias="idToken")
+
+def encrypt(value: str) -> bytes:
+    nonce = secrets.token_bytes(12)
+    return nonce + AESGCM(ENCRYPTION_KEY).encrypt(nonce,value.encode("utf-8"), None)
+
+def decrypt(value: bytes) -> str:
+    nonce = value[:12]
+    ciphertext = value[12:]
+
+    return AESGCM(ENCRYPTION_KEY).decrypt(nonce, ciphertext, None).decode("utf-8")
 
 class RoutingRequest(BaseModel):
     node_start: int
@@ -253,7 +315,7 @@ async def require_auth(
 
     try:
         return auth.verify_session_cookie(
-            session_cookie,
+            decrypt(bytes.fromhex(session_cookie)),
         )
     except Exception:
         print("Firebase session-cookie verification failed")
@@ -356,53 +418,42 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         "picture": claims.get("picture")
     }
 
-@app.post("/auth/sessionLogin",
-    responses={400: {"description": "Malformed request body"}, 401: {"description": "A new session token is required."}},
-)
-
+@app.post("/auth/sessionLogin")
 def session_login(payload: LoginRequest, response: Response):
     id_token = payload.id_token
-
-    if not id_token:
-        raise HTTPException(status_code=400, detail="Invalid or empty Token")
 
     try:
         decoded_claims = auth.verify_id_token(id_token, check_revoked=True)
         # Only process if the user signed in within the last 5 minutes.
-        if time.time() - decoded_claims.get("auth_time", 300) >= 300:
+        if time.time() - decoded_claims.get("auth_time", "300") > 2 * 60:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail = "Sign-In is required")
 
         expired_in = datetime.timedelta(days=7)
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
+        claimed = auth.verify_session_cookie(session_cookie)
+        ad1 = encrypt(session_cookie).hex()
+        with pooled.connection() as conn:
+            conn.execute("INSERT INTO sessions (user_id, session_id, expiry) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days')", (claimed.get('uid', 'none'), ad1,))
 
-        response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=session_cookie, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
+        response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
+
+
         return {"status": "200 OK"}
 
-    except auth.InvalidIdTokenError as e:
+    except auth.InvalidIdTokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Token")
 
     except exceptions.FirebaseError:
-        print("Firebase session-cookie creation failed")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Unable to create session cookie",
-        ) from None
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unable to create session cookie")
 
 @app.post("/auth/sessionLogout")
-def session_logout(response: Response,turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session")):
-    response.delete_cookie(key="__Secure-turin_session",domain=".turinflow.com.br",path="/",httponly=True,secure=True,samesite="lax")
+def session_logout(response: Response, turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session")):
+    response.delete_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", httponly=True, secure=True, samesite="lax")
 
-    if turin_session:
-        try:
-            decoded_claims = auth.verify_session_cookie(turin_session)
-            auth.revoke_refresh_tokens(decoded_claims.get("sub", "None"))
-        except (auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError):
-            pass
+    with pooled.connection() as conn:
+        conn.execute("DELETE FROM sessions WHERE session_id = %s;", (turin_session,))
 
-        except Exception:
-            return {"status": 200, "message": "An error occured when logging out. Your session is protected."}
-
-        return {"status": "200 OK", "message": "Logged out"}
+    return {"status": "200 OK", "message": "Logged out"}
 
 @app.get("/health")
 def return_health():
