@@ -4,7 +4,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 WORKDIR /app
 
-COPY uv.lock ./
+COPY pyproject.toml uv.lock ./
 RUN uv sync
 
 COPY . .
