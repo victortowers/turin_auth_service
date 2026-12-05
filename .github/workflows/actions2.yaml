@@ -1,6 +1,9 @@
 name: New Container Build
 
 on:
+  push:
+    - master
+
   workflow_dispatch:
 
 env:
