@@ -178,10 +178,11 @@ async def homepage():
     return {"status": 200, "message": "You can try your cookies (and its validity) at by calling [endpoint]/session/me"}
 
 @app.get("/data/routes")
-def get_routes(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+def get_routes(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: str = Depends(require_auth)):
+    print(user) # Please remove this. Dev only
     if turin_session:
         with pooled.connection() as conn:
-            datax = conn.execute("SELECT a.* FROM routes AS a JOIN sessions AS b ON a.owner = b.user_id WHERE b.session_id = %s AND b.revocation = false AND b.expiry > now();", (turin_session,)).fetchall()
+            datax = conn.execute("SELECT a.* FROM routes AS a JOIN sessions AS b ON a.owner = b.user_id WHERE b.session_id = %s AND b.revocation = false AND b.expiry > now();", (sha256(turin_session),)).fetchall()
 
     return datax
 
