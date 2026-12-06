@@ -188,9 +188,9 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         claims = auth.verify_session_cookie(turin_sessioned)
 
         with pooled.connection() as conn:
-            rev = conn.execute("SELECT revocation FROM sessions WHERE session_id = %s", (sha256(turin_session),)).fetchall()
+            rev = conn.execute("SELECT revocation FROM sessions WHERE session_id = %s", (sha256(turin_session),)).fetchone()
 
-        if rev is False:
+        if rev[0] is False:
             sessioned = True
         else:
             sessioned = False
