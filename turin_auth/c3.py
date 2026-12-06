@@ -177,6 +177,14 @@ async def require_auth(
 async def homepage():
     return {"status": 200, "message": "You can try your cookies (and its validity) at by calling [endpoint]/session/me"}
 
+@app.get("/data/routes")
+def get_routes(user: dict = Depends(require_auth)):
+    if user:
+        with pooled.connection() as conn:
+            datax = conn.execute("SELECT a.* FROM routes AS a JOIN sessions AS b ON a.owner = b.user_id WHERE b.session_id = %s AND b.revocation = false AND f.expiry > now();", (user,)).fetchall()
+
+    return datax[0]
+
 @app.get("/session/me")
 def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
     sessioned = False
