@@ -179,12 +179,22 @@ async def homepage():
 
 @app.get("/session/me")
 def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    sessioned = False
     if not turin_session:
         raise HTTPException(status_code=401,detail="Not authenticated")
 
     try:
         turin_sessioned = decrypt(turin_session)
         claims = auth.verify_session_cookie(turin_sessioned)
+
+        with pooled.connection() as conn:
+            rev = conn.execute("SELECT revocation FROM sessions WHERE session_id = %s", (sha256(turin_session),))
+
+        if rev is False:
+            sessioned = True
+        else:
+            sessioned = False
+
     except (
         auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
     ):
@@ -192,6 +202,9 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
             status_code=401,
             detail="Invalid or expired session",
         ) from None
+
+    except Exception as e:
+        sessioned = "STATUS_UNKNOWN"
 
     return {
         "message": "Hello, " + claims.get("name", "User") + "!",
@@ -201,7 +214,8 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         "login_method": claims.get("firebase", {}).get("sign_in_provider", None),
         "name": claims.get("name", "User"),
         "expiry": claims.get("exp", "-1"),
-        "picture": claims.get("picture")
+        "picture": claims.get("picture"),
+        "session_valid": sessioned,
     }
 
 @app.get("/health")
