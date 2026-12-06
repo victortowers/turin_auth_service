@@ -181,7 +181,7 @@ async def homepage():
 def get_routes(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
     if turin_session:
         with pooled.connection() as conn:
-            datax = conn.execute("SELECT a.* FROM routes AS a JOIN sessions AS b ON a.owner = b.user_id WHERE b.session_id = %s AND b.revocation = false AND f.expiry > now();", (user,)).fetchall()
+            datax = conn.execute("SELECT a.* FROM routes AS a JOIN sessions AS b ON a.owner = b.user_id WHERE b.session_id = %s AND b.revocation = false AND f.expiry > now();", (turin_session,)).fetchall()
 
     return datax
 
