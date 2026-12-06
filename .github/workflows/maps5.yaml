@@ -117,28 +117,14 @@ jobs:
         run: |
           set -Eeuo pipefail
           mkdir -p data
-          aws s3 cp \
-            "s3://${SOURCE_BUCKET}/${SOURCE_OBJECT}" \
-            data/source.osm.pbf \
-            --endpoint-url "$R2_ENDPOINT" \
-            --only-show-errors
+          curl -L --fail --retry 5 -o data/source.osm.pbf 'https://download.geofabrik.de/south-america/brazil/brazil-latest.osm.pbf'
+
           test -s data/source.osm.pbf
           ls -lh data/source.osm.pbf
       # --------------------------------------------------
       # 6. Extract São Paulo geographic area
       # --------------------------------------------------
 
-      - name: Extract geographic region
-        run: |
-          set -Eeuo pipefail
-          osmium extract \
-            --bbox="$BBOX" \
-            --strategy=smart \
-            --output=data/sp.osm.pbf \
-            data/source.osm.pbf
-          test -s data/sp.osm.pbf
-          echo "Extracted PBF:"
-          ls -lh data/sp.osm.pbf
       # --------------------------------------------------
       # 7. Download OpenMapTiles-compatible profile
       # --------------------------------------------------
