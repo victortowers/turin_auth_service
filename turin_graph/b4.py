@@ -12,6 +12,7 @@ import firebase_admin
 import numpy as np
 import datetime
 import secrets
+import hashlib
 import dotenv
 import heapq
 import math
@@ -104,15 +105,19 @@ class LoginRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
     id_token: str = Field(..., alias="idToken")
 
-def encrypt(value: str) -> bytes:
+def encrypt(value) -> str:
     nonce = secrets.token_bytes(12)
-    return nonce + AESGCM(ENCRYPTION_KEY).encrypt(nonce,value.encode("utf-8"), None)
+    return bytes.hex(nonce + AESGCM(ENCRYPTION_KEY).encrypt(nonce, value.encode("utf-8"), None))
 
-def decrypt(value: bytes) -> str:
-    nonce = value[:12]
-    ciphertext = value[12:]
+def decrypt(value) -> str:
+    value1 = bytes.fromhex(value)
+    nonce = value1[:12]
+    ciphertext = value1[12:]
 
     return AESGCM(ENCRYPTION_KEY).decrypt(nonce, ciphertext, None).decode("utf-8")
+
+def sha256(str1) -> str:
+    return hashlib.sha256(str1.encode("utf-8")).hexdigest()
 
 class RoutingRequest(BaseModel):
     node_start: int
@@ -375,7 +380,7 @@ def location_search(payload: RoutingRequest, response: Response, user: dict = De
 
 @app.get("/")
 async def homepage():
-    return {"status": 200, "message": "You can try your cookies (and its validity) at f.turinflow.com.br/me"}
+    return {"status": 200, "message": "You can try your cookies (and its validity) at [endpointx]/session/me"}
 
 @app.get("/session/me")
 def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
@@ -411,19 +416,17 @@ def session_login(payload: LoginRequest, response: Response):
     try:
         decoded_claims = auth.verify_id_token(id_token, check_revoked=True)
         # Only process if the user signed in within the last 5 minutes.
-        if time.time() - decoded_claims.get("auth_time", "300") > 2 * 60:
+        if time.time() - decoded_claims.get("auth_time", 300) > 2 * 60:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail = "Sign-In is required")
 
         expired_in = datetime.timedelta(days=7)
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
         claimed = auth.verify_session_cookie(session_cookie)
-        ad1 = encrypt(session_cookie).hex()
+        ad1 = encrypt(session_cookie)
         with pooled.connection() as conn:
-            conn.execute("INSERT INTO sessions (user_id, session_id, expiry) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days')", (claimed.get('uid', 'none'), ad1,))
+            conn.execute("INSERT INTO sessions (user_id, session_id, expiry, revocation) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days', 'False')", (claimed.get('uid', 'none'), sha256(ad1),))
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
-
-
         return {"status": "200 OK"}
 
     except auth.InvalidIdTokenError:
@@ -437,9 +440,9 @@ def session_logout(response: Response, turin_session: str | None = Cookie(defaul
     response.delete_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", httponly=True, secure=True, samesite="lax")
 
     with pooled.connection() as conn:
-        conn.execute("DELETE FROM sessions WHERE session_id = %s;", (turin_session,))
+        conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
 
-    return {"status": "200 OK", "message": "Logged out"}
+    return {"status": "200", "message": "Logged out successfully."}
 
 @app.get("/health")
 def return_health():
