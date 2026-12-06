@@ -183,7 +183,7 @@ def get_routes(user: dict = Depends(require_auth)):
         with pooled.connection() as conn:
             datax = conn.execute("SELECT a.* FROM routes AS a JOIN sessions AS b ON a.owner = b.user_id WHERE b.session_id = %s AND b.revocation = false AND f.expiry > now();", (user,)).fetchall()
 
-    return datax[0]
+    return datax
 
 @app.get("/session/me")
 def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
