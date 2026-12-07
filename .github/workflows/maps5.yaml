@@ -139,79 +139,17 @@ jobs:
             https://raw.githubusercontent.com/systemed/tilemaker/master/resources/process-openmaptiles.lua \
             -o data/process.lua
 
-          jq --argjson min "$MINZOOM" --argjson max "$MAXZOOM" '
-              del(
-                .layers.urban_areas,
-                .layers.ice_shelf,
-                .layers.glacier
-              )
-              | .layers.water = {
-                  minzoom: 0,
-                  maxzoom: $max,
-                  simplify_below: 12,
-                  simplify_level: 0.0003,
-                  simplify_algorithm: "visvalingam",
-                  repair_polygons: true
-                }
-              | .settings.minzoom = $min
-              | .settings.maxzoom = $max
-              | .settings.basezoom = $max
-              | .settings.bounding_box = [
-                  -47.684548,
-                  -24.348838,
-                  -42.775516,
-                  -22.197947
-                ]
-              | .layers |= with_entries(
-                  .value.maxzoom = $max
-                )
-              | .layers.overture_building = {
-                  minzoom: .layers.building.minzoom,
-                  maxzoom: $max,
-                  source: "data/overture-buildings.geojsonseq",
-                  source_columns: ["id", "height", "num_floors", "class", "subtype"],
-                  write_to: "building",
-                  simplify_algorithm: "buildings"
-                }
-            ' data/config-original.json > data/config.json
-
-          jq empty data/config.json
-          jq -e '
-            .layers.transportation
-            and .layers.building
-            and .layers.water
-            and .layers.landcover
-            and .layers.landuse
-            and .layers.park
-          ' data/config.json
-          test -s data/process.lua
-          echo "Profile prepared successfully."
-
       # --------------------------------------------------
       # 8. Generate PMTiles
       # --------------------------------------------------
 
-      - name: Download Overture buildings
-        run: |
-          set -Eeuo pipefail
-          python3 -m venv .venv-overture
-          .venv-overture/bin/python -m pip install --upgrade pip
-          .venv-overture/bin/python -m pip install overturemaps
-          .venv-overture/bin/overturemaps download \
-            --bbox="$BBOX" \
-            --type=building \
-            -f geojsonseq \
-            -o data/overture-buildings.geojsonseq
-          test -s data/overture-buildings.geojsonseq
-          echo "Downloaded Overture building features:"
-          ls -lh data/overture-buildings.geojsonseq
 
       - name: Generate PMTiles
         run: |
           set -Eeuo pipefail
           mkdir -p data/tilemaker-store
           tilemaker \
-            --input data/sp.osm.pbf \
+            --input data/source.osm.pbf \
             --output data/sp10.pmtiles \
             --config data/config.json \
             --process data/process.lua \
