@@ -26,7 +26,7 @@ jobs:
       SOURCE_OBJECT: "sudeste2.osm.pbf"
 
       OUTPUT_BUCKET: "maps"
-      OUTPUT_OBJECT: "sp3.pmtiles"
+      OUTPUT_OBJECT: "sp10.pmtiles"
 
       R2_ENDPOINT: "https://a5682a7c9f2732888eedbc7c0071c76c.eu.r2.cloudflarestorage.com"
 
