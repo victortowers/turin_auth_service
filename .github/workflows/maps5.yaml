@@ -151,7 +151,7 @@ jobs:
           tilemaker \
             --input data/source.osm.pbf \
             --output data/sp10.pmtiles \
-            --config data/config.json \
+            --config data/config-original.json \
             --process data/process.lua \
             --store data/tilemaker-store \
             --bbox "$BBOX" \
