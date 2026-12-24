@@ -12,3 +12,8 @@ strix2.md
 strix3.md
 __pycache__/
 v1.py
+turin_graph/.osm_cache-backup/
+turin_graph/.schemathesis/default/cache/crashes/
+turin_graph/b3-backup.py
+turin_graph/test.py
+turin_graph/test2.py
