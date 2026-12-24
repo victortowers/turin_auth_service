@@ -237,54 +237,43 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
         for speed, h in zip(handler.edges_speed, handler.edges_highway)
     ], dtype=np.float32)
 
-    all_rows = rows
-    all_cols = cols
-    all_highway_codes = highway_codes
-
-    # Deduplicate edges while preserving highway type.
+    # Deduplicate edges while preserving BOTH highway type and speed.
     edge_map = {}
-
-    for r, c, highway in zip(
-        all_rows,
-        all_cols,
-        all_highway_codes,
-    ):
+    for r, c, highway, speed in zip(rows, cols, highway_codes, edge_speeds):
         key = (int(r), int(c))
-
         if key not in edge_map:
-            edge_map[key] = highway
+            edge_map[key] = (highway, speed)
 
-    # Convert unique edges back into arrays.
-    unique_rows = np.fromiter(
-        (r for r, c in edge_map),
-        dtype=np.int32,
-    )
+    unique_rows = np.fromiter((r for r, _ in edge_map), dtype=np.int32)
+    unique_cols = np.fromiter((c for _, c in edge_map), dtype=np.int32)
+    unique_highway = np.fromiter((h for h, _ in edge_map.values()), dtype=np.uint8)
+    unique_speed = np.fromiter((s for _, s in edge_map.values()), dtype=np.float32)
 
-    unique_cols = np.fromiter(
-        (c for r, c in edge_map),
-        dtype=np.int32,
-    )
-
-    edge_highway = np.fromiter(
-        edge_map.values(),
-        dtype=np.uint8,
-    )
-
-    # Build CSR adjacency matrix.
+    # Build CSR with speed as data so scipy reorders it into CSR order.
     adj = sparse.csr_matrix(
-        (
-            np.ones(len(unique_rows), dtype=np.float32),
-            (unique_rows, unique_cols),
-        ),
+        (unique_speed, (unique_rows, unique_cols)),
         shape=(N, N),
     )
-    adj.data[:] = 1.0
+    adj.sort_indices()
+
+    # Reorder highway codes identically (same sparsity pattern).
+    adj_highway = sparse.csr_matrix(
+        (unique_highway, (unique_rows, unique_cols)),
+        shape=(N, N),
+    )
+    adj_highway.sort_indices()
+    edge_highway = adj_highway.data.astype(np.uint8)
+
+    # Speeds are now aligned 1:1 with adj.data / adj.indices.
+    csr_speeds = adj.data.astype(np.float32).copy()
+    adj.data[:] = 1.0  # unweighted adjacency unless --with-coords overwrites it
 
     print(f"    Matrix: {N:,} × {N:,}, {adj.nnz:,} stored entries")
     print(f"    Built in {time.time() - t2:.1f}s")
 
     # ── Pass 3 (optional): collect coordinates ──
     coords_array = None
+    edge_data = None
     if with_coords:
         print("Pass 3/3: Streaming PBF (node coordinates)...")
         t3 = time.time()
@@ -326,11 +315,9 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
                      cos1 * math.cos(lat2) * math.sin(dlon/2)**2)
                 new_data[i] = 2 * 6371 * math.asin(math.sqrt(a))
 
-                speed = edge_speeds[i]
+                speed = csr_speeds[i]          # aligned with edge (u -> v)
 
-                distance_km = new_data[i]
-
-                edge_data[i] = (distance_km / speed) * 3600
+                edge_data[i] = (new_data[i] / speed) * 3600
 
         adj.data = edge_data.astype(np.float32)
         print(f"    Computed {len(new_data):,} edge distances in {time.time() - t_dist:.1f}s")
@@ -349,8 +336,9 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
     np.save(cache_dir / "shape.npy",        np.array(adj_csr.shape, dtype=np.int32))
 
     np.save(cache_dir / "edge_highway.npy", edge_highway.astype(np.float32))
-    np.save(cache_dir / "edge_speed.npy",   edge_speeds.astype(np.float32))
-    np.save(cache_dir / "edge_eta.npy",     edge_data.astype(np.float32))
+    np.save(cache_dir / "edge_speed.npy",   csr_speeds.astype(np.float32))
+    if edge_data is not None:
+        np.save(cache_dir / "edge_eta.npy", edge_data.astype(np.float32))
     np.save(cache_dir / "node_ids.npy",     node_list)
 
     if coords_array is not None:
