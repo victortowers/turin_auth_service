@@ -115,15 +115,20 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
 <script>
-    const API_URL = "https://traffic-builder-110192967937.southamerica-east1.run.app/routing";
+    const API_URL = "https://g.turinflow.com.br/routing";
 
     const map = L.map("map");
 
     L.tileLayer(
-        "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+        "https://api.thunderforest.com/atlas/{z}/{x}/{y}.png?apikey=3deecce52af440d5983ca7b1aa886a2e",
         {
             maxZoom: 19,
-            attribution: "&copy; OpenStreetMap contributors"
+            attribution:"Data &copy; OpenStreetMap contributors, Maps &copy; Thunderforest",
+            referrerPolicy: "strict-origin-when-cross-origin",
+            keepBuffer: 0,
+            updateWhenZooming: false,
+            updateWhenIdle: true,
+
         }
     ).addTo(map);
 

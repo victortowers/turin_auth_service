@@ -1,0 +1,13 @@
+steps:
+  - name: gcr.io/google.com/cloudsdktool/google-cloud-cli:stable
+    args:
+      - '-c'
+      - |
+        set -eoux
+        gcloud run deploy turin-auth-service \
+          --image "ghcr.io/victortowers/turin_auth_service:latest" \
+          --region us-east1
+    entrypoint: bash
+options:
+  logging: CLOUD_LOGGING_ONLY
+  workerRelease: rapid
