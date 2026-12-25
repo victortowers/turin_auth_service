@@ -172,7 +172,7 @@ def return_node(array_location):
 def node_coordinates(node_psx):
     return coordinates[node_psx]
 
-def haversine_radians(lat1, lon1, target_lat, target_lon):
+def haversine_distance(lat1, lon1, target_lat, target_lon):
     distance_lat = target_lat - lat1
     distance_lon = target_lon - lon1
 
@@ -189,7 +189,7 @@ def haversine_radians(lat1, lon1, target_lat, target_lon):
 def route_distance_km(route):
     total_distance = 0.0
     for (lat1, lon1), (lat2, lon2) in zip(route, route[1:]):
-        total_distance += haversine_radians(
+        total_distance += haversine_distance(
             math.radians(lat1),
             math.radians(lon1),
             math.radians(lat2),
@@ -209,7 +209,7 @@ def a_star(start1, end1, deadline=None):
 
     end_lat = float(lat_rad[end_x])
     end_lon = float(lon_rad[end_x])
-    d1 = haversine_radians(
+    d1 = haversine_distance(
         float(lat_rad[start_x]), float(lon_rad[start_x]), end_lat, end_lon
     )
 
@@ -263,7 +263,7 @@ def a_star(start1, end1, deadline=None):
 
             best_g[node_x] = new_time
             parent[node_x] = current_row
-            heuristic = haversine_radians(
+            heuristic = haversine_distance(
                 float(lat_rad[node_x]), float(lon_rad[node_x]), end_lat, end_lon
             ) * HEURISTIC_FACTOR
             heapq.heappush(pq, (new_time + heuristic, new_time, node_x))
