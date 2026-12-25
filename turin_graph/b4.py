@@ -172,10 +172,7 @@ def return_node(array_location):
 def node_coordinates(node_psx):
     return coordinates[node_psx]
 
-def haversine_distance(node_idx, target_lat, target_lon):
-    lat1 = float(lat_rad[node_idx])
-    lon1 = float(lon_rad[node_idx])
-
+def haversine_radians(lat1, lon1, target_lat, target_lon):
     distance_lat = target_lat - lat1
     distance_lon = target_lon - lon1
 
@@ -189,6 +186,17 @@ def haversine_distance(node_idx, target_lat, target_lon):
 
     return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
 
+def route_distance_km(route):
+    total_distance = 0.0
+    for (lat1, lon1), (lat2, lon2) in zip(route, route[1:]):
+        total_distance += haversine_radians(
+            math.radians(lat1),
+            math.radians(lon1),
+            math.radians(lat2),
+            math.radians(lon2),
+        )
+    return total_distance
+
 def a_star(start1, end1, deadline=None):
     try:
         start_x = find_position(start1)
@@ -201,7 +209,9 @@ def a_star(start1, end1, deadline=None):
 
     end_lat = float(lat_rad[end_x])
     end_lon = float(lon_rad[end_x])
-    d1 = haversine_distance(start_x, end_lat, end_lon)
+    d1 = haversine_radians(
+        float(lat_rad[start_x]), float(lon_rad[start_x]), end_lat, end_lon
+    )
 
     print(f"Route: OSM {start1} ({start_x}) to OSM {end1} ({end_x})")
     print(f"Straight distance is {d1:.4f} kilometres")
@@ -253,7 +263,9 @@ def a_star(start1, end1, deadline=None):
 
             best_g[node_x] = new_time
             parent[node_x] = current_row
-            heuristic = haversine_distance(node_x, end_lat, end_lon) * HEURISTIC_FACTOR
+            heuristic = haversine_radians(
+                float(lat_rad[node_x]), float(lon_rad[node_x]), end_lat, end_lon
+            ) * HEURISTIC_FACTOR
             heapq.heappush(pq, (new_time + heuristic, new_time, node_x))
 
     return OUT_OF_TIME, None
@@ -380,9 +392,10 @@ def location_search(payload: RoutingRequest, response: Response, user: dict = De
                 "detail": f"Out of time. The limit for processing is {ROUTING_TIMEOUT_SECONDS * 1000:.0f}ms.",
             }
 
+        total_distance = route_distance_km(routed)
         time_spent = monotonic() - time1
         return {
-            "total_distance": 0,
+            "total_distance": total_distance,
             "estimated_time_seconds": total_eta,
             "estimated_time_hours": total_eta / 3600,
             "time_spent": time_spent,

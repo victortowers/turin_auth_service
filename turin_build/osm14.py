@@ -44,7 +44,7 @@ HIGHWAY_CODES = {
 HIGHWAY_UNKNOWN = 16
 
 HIGHWAY_SPEED_KMH = np.array([
-    110,  # motorway
+    90,  # motorway
     75,  # motorway_link
     60,  # trunk
     55,  # trunk_link
