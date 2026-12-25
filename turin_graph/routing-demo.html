@@ -51,6 +51,29 @@
         cursor: pointer;
     }
 
+    #tile-url {
+        width: 420px;
+        max-width: 100%;
+    }
+
+    #messages {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        font-family: monospace;
+        font-size: 12px;
+    }
+
+    #status,
+    #tile-status {
+        color: #555;
+    }
+
+    #status.error,
+    #tile-status.error {
+        color: #b00020;
+    }
+
     #map {
         flex: 1;
         min-height: 0;
@@ -77,15 +100,40 @@
 
 <body>
 <div id="controls">
-    <label for="start">Start:</label>
+    <label for="start">Origin:</label>
     <input id="start" type="text" value="123456789">
 
-    <label for="end">End:</label>
+    <button
+        id="swap"
+        type="button"
+        title="Swap origin and destination"
+        aria-label="Swap origin and destination"
+    >
+        Swap
+    </button>
+
+    <label for="end">Destination:</label>
     <input id="end" type="text" value="987654321">
 
-    <button id="load">Load route</button>
+    <button id="load" type="button">Load route</button>
 
-    <span id="status">Ready</span>
+    <label for="tile-url">Tile URL:</label>
+
+    <input
+        id="tile-url"
+        type="text"
+        placeholder="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+        title="XYZ tile URL template with {z}, {x}, and {y}. Leave blank to use OpenStreetMap tiles."
+        spellcheck="false"
+        autocomplete="off"
+    >
+
+    <button id="apply-tiles" type="button">Apply tiles</button>
+
+    <div id="messages">
+        <span id="status">Ready</span>
+        <span id="tile-status">Using OpenStreetMap default.</span>
+    </div>
 </div>
 
 <div id="map"></div>
@@ -117,31 +165,35 @@
 <script>
     const API_URL = "http://localhost:7080/routing";
 
+    const OSM_TILE_URL =
+        "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
+
+    const OSM_ATTRIBUTION =
+        "&copy; OpenStreetMap contributors";
+
+    const THUNDERFOREST_ATTRIBUTION =
+        "Data &copy; OpenStreetMap contributors, Maps &copy; Thunderforest";
+
+    const TILE_URL_STORAGE_KEY =
+        "routing-demo.tile-url";
+
     const map = L.map("map");
-
-    L.tileLayer(
-        "https://api.thunderforest.com/atlas/{z}/{x}/{y}.png?apikey=3deecce52af440d5983ca7b1aa886a2e",
-        {
-            maxZoom: 19,
-            attribution:"Data &copy; OpenStreetMap contributors, Maps &copy; Thunderforest",
-            referrerPolicy: "strict-origin-when-cross-origin",
-            keepBuffer: 0,
-            updateWhenZooming: false,
-            updateWhenIdle: true,
-
-        }
-    ).addTo(map);
 
     map.setView([-23.49, -46.85], 12);
 
+    let tileLayer = null;
     let routeLayer = null;
     let startMarker = null;
     let endMarker = null;
 
     const startInput = document.getElementById("start");
     const endInput = document.getElementById("end");
+    const swapButton = document.getElementById("swap");
     const loadButton = document.getElementById("load");
     const statusElement = document.getElementById("status");
+    const tileUrlInput = document.getElementById("tile-url");
+    const applyTilesButton = document.getElementById("apply-tiles");
+    const tileStatusElement = document.getElementById("tile-status");
 
     const distanceElement =
         document.getElementById("distance");
@@ -154,6 +206,126 @@
 
     const travelTimeElement =
         document.getElementById("travel-time");
+
+
+    function isUsableTileUrl(template) {
+        if (!/^https?:\/\//i.test(template)) {
+            return false;
+        }
+
+        if (
+            !template.includes("{z}") ||
+            !template.includes("{x}") ||
+            !template.includes("{y}")
+        ) {
+            return false;
+        }
+
+        try {
+            const probe = template
+                .replace(/\{s\}/g, "a")
+                .replace(/\{z\}/g, "0")
+                .replace(/\{x\}/g, "0")
+                .replace(/\{y\}/g, "0");
+
+            const url = new URL(probe);
+
+            return (
+                url.protocol === "http:" ||
+                url.protocol === "https:"
+            );
+        } catch (_) {
+            return false;
+        }
+    }
+
+
+    function tileAttributionFor(template) {
+        if (/thunderforest\.com/i.test(template)) {
+            return THUNDERFOREST_ATTRIBUTION;
+        }
+
+        return OSM_ATTRIBUTION;
+    }
+
+
+    function applyTileUrl(rawUrl) {
+        const requested = (rawUrl || "").trim();
+        const usingCustom =
+            requested.length > 0 &&
+            isUsableTileUrl(requested);
+
+        const effectiveUrl =
+            usingCustom ? requested : OSM_TILE_URL;
+
+        if (tileLayer) {
+            map.removeLayer(tileLayer);
+            tileLayer = null;
+        }
+
+        tileLayer = L.tileLayer(effectiveUrl, {
+            maxZoom: 19,
+            attribution: tileAttributionFor(effectiveUrl),
+            referrerPolicy: "strict-origin-when-cross-origin",
+            keepBuffer: 0,
+            updateWhenZooming: false,
+            updateWhenIdle: true
+        }).addTo(map);
+
+        try {
+            if (usingCustom) {
+                localStorage.setItem(
+                    TILE_URL_STORAGE_KEY,
+                    requested
+                );
+            } else {
+                localStorage.removeItem(
+                    TILE_URL_STORAGE_KEY
+                );
+            }
+        } catch (_) {
+        }
+
+        const invalid = requested.length > 0 && !usingCustom;
+
+        tileStatusElement.classList.toggle(
+            "error",
+            invalid
+        );
+
+        if (invalid) {
+            tileStatusElement.textContent =
+                "Invalid tile URL; using OpenStreetMap fallback.";
+        } else if (usingCustom) {
+            tileStatusElement.textContent =
+                "Custom tile URL active.";
+        } else {
+            tileStatusElement.textContent =
+                "Using OpenStreetMap default.";
+        }
+    }
+
+
+    function initTiles() {
+        let savedUrl = "";
+
+        try {
+            savedUrl =
+                localStorage.getItem(
+                    TILE_URL_STORAGE_KEY
+                ) || "";
+        } catch (_) {
+        }
+
+        tileUrlInput.value = savedUrl;
+        applyTileUrl(savedUrl);
+    }
+
+
+    function setRouteStatus(message, isError = false) {
+        statusElement.textContent = message;
+        statusElement.classList.toggle("error", isError);
+    }
 
 
     function clearRoute() {
@@ -220,12 +392,14 @@
         const end = endInput.value.trim();
 
         if (!start || !end) {
-            statusElement.textContent =
-                "Enter both node IDs.";
+            setRouteStatus(
+                "Enter both node IDs.",
+                true
+            );
             return;
         }
 
-        statusElement.textContent = "Routing...";
+        setRouteStatus("Routing...");
 
         try {
             const response = await fetch(API_URL, {
@@ -257,8 +431,10 @@
             const result = await response.json();
 
             if (result.routed === null) {
-                statusElement.textContent =
-                    result.detail || "No route found.";
+                setRouteStatus(
+                    result.detail || "No route found.",
+                    true
+                );
                 return;
             }
 
@@ -307,11 +483,11 @@
 
             startMarker = L.marker(route[0])
                 .addTo(map)
-                .bindPopup("Start");
+                .bindPopup("Origin");
 
             endMarker = L.marker(route[route.length - 1])
                 .addTo(map)
-                .bindPopup("End");
+                .bindPopup("Destination");
 
             map.fitBounds(
                 routeLayer.getBounds(),
@@ -342,18 +518,29 @@
                     Number(result.estimated_time_hours)
                 );
 
-            statusElement.textContent =
-                "Route loaded.";
+            setRouteStatus("Route loaded.");
 
             requestAnimationFrame(() => {
                 map.invalidateSize();
             });
 
         } catch (error) {
-            statusElement.textContent =
-                `Request failed: ${error.message}`;
+            setRouteStatus(
+                `Request failed: ${error.message}`,
+                true
+            );
         }
     }
+
+
+    swapButton.addEventListener(
+        "click",
+        () => {
+            const origin = startInput.value;
+            startInput.value = endInput.value;
+            endInput.value = origin;
+        }
+    );
 
 
     loadButton.addEventListener(
@@ -382,6 +569,24 @@
     );
 
 
+    applyTilesButton.addEventListener(
+        "click",
+        () => {
+            applyTileUrl(tileUrlInput.value);
+        }
+    );
+
+
+    tileUrlInput.addEventListener(
+        "keydown",
+        event => {
+            if (event.key === "Enter") {
+                applyTileUrl(tileUrlInput.value);
+            }
+        }
+    );
+
+
     window.addEventListener(
         "resize",
         () => {
@@ -390,6 +595,7 @@
     );
 
 
+    initTiles();
     loadRoute();
 </script>
 
