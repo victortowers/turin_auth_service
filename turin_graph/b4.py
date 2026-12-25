@@ -305,7 +305,7 @@ async def require_auth(
 
     try:
         return auth.verify_session_cookie(
-            decrypt(bytes.fromhex(session_cookie)),
+            decrypt(session_cookie),
         )
     except Exception:
         print("Firebase session-cookie verification failed")
@@ -388,7 +388,7 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         raise HTTPException(status_code=401,detail="Not authenticated")
 
     try:
-        turin_sessioned = decrypt(bytes.fromhex(turin_session))
+        turin_sessioned = decrypt(turin_session)
         claims = auth.verify_session_cookie(turin_sessioned)
     except (
         auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
