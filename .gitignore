@@ -5,7 +5,6 @@ turin_graph/.osm_cache_backup/
 turin_graph/__pycache__/
 turin_auth/__pycache__/
 turin_build/__pycache__/
-turin_graph/routing-demo.html
 turin_proxy/Caddyfile
 /.intent8_feedback.sqlite3*
 strix2.md
@@ -18,3 +17,6 @@ turin_graph/b3-backup.py
 turin_graph/test.py
 turin_graph/test2.py
 turin_graph/Caddyfile
+turin_graph/routing.html
+turin_graph/routing-demo copy.html
+turin_graph/routing-demo2.html
