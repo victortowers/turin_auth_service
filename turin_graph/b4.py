@@ -20,6 +20,16 @@ import json
 import time
 import os
 
+ROUTING_TIMEOUT_SECONDS = 4.21
+EARTH_RADIUS_KM = 6371.0
+MAX_EDGE_SPEED_KMH = 120.0  # Must be >= max(edge_speed.npy) for admissibility.
+# Weighted A*: >1 trades optimality for speed (bounded suboptimality).
+# Set to 1.0 for strict optimality.
+HEURISTIC_WEIGHT = 2.0
+HEURISTIC_FACTOR = (3600.0 / MAX_EDGE_SPEED_KMH) * HEURISTIC_WEIGHT
+
+OUT_OF_TIME = object()
+
 dotenv.load_dotenv()
 service_account_str = os.getenv("SERVICE_CREDENTIALS")
 
@@ -126,7 +136,7 @@ class RoutingRequest(BaseModel):
 class RouteResponse(BaseModel):
     total_distance_meters: int
     estimated_time_hours: float
-    routed: dict
+    routed: list[list[float]]
     computation_time_ms: int
 
 class LoginRequest(BaseModel):
@@ -135,7 +145,8 @@ class LoginRequest(BaseModel):
 
 def find_position(node_idx):
     position = int(np.searchsorted(node_ids, node_idx))
-    assert position < len(node_ids) and node_ids[position] == node_idx
+    if position >= len(node_ids) or node_ids[position] != node_idx:
+        raise KeyError(f"Node {node_idx} not found")
     return position
 
 def reverse_position(position_x):
@@ -161,87 +172,95 @@ def return_node(array_location):
 def node_coordinates(node_psx):
     return coordinates[node_psx]
 
-def radians(dict1):
-    return np.radians(dict1)
+def haversine_distance(node_idx, target_lat, target_lon):
+    lat1 = float(lat_rad[node_idx])
+    lon1 = float(lon_rad[node_idx])
 
-def heuristic(node_idx, lat2, lon2):
-    return (straight_distance(node_idx, lat2, lon2)/ 95) * 3600
-
-def heuristic_1(node_idx, lat2, lon2):
-    return (straight_distance(node_idx, lat2, lon2) / 25) * 3600
-
-def straight_distance(node_idx, lat2, lon2):
-    candidate_coords = node_coordinates(node_idx)
-    lat1, lon1 = radians(candidate_coords)
-
-    distance_lat = lat2 - lat1
-    distance_lon = lon2 - lon1
+    distance_lat = target_lat - lat1
+    distance_lon = target_lon - lon1
 
     a = (
         math.sin(distance_lat / 2) ** 2
         + math.cos(lat1)
-        * math.cos(lat2)
+        * math.cos(target_lat)
         * math.sin(distance_lon / 2) ** 2
     )
+    a = min(1.0, max(0.0, a))
 
-    distance_km = 2 * 6371 * math.asin(math.sqrt(a))
+    return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
 
-    return distance_km
-
-def a_star(start1, end1):
+def a_star(start1, end1, deadline=None):
     try:
         start_x = find_position(start1)
         end_x = find_position(end1)
-    except Exception:
-        raise HTTPException(status_code=404, detail="Invalid Start or End Nodes.")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Invalid Start or End Nodes.") from exc
 
-    end_lat, end_lon = radians(node_coordinates(end_x))
+    if deadline is None:
+        deadline = time.monotonic() + ROUTING_TIMEOUT_SECONDS
 
-    d1 = straight_distance(start_x, end_lat, end_lon)
+    end_lat = float(lat_rad[end_x])
+    end_lon = float(lon_rad[end_x])
+    d1 = haversine_distance(start_x, end_lat, end_lon)
 
     print(f"Route: OSM {start1} ({start_x}) to OSM {end1} ({end_x})")
     print(f"Straight distance is {d1:.4f} kilometres")
 
-    # priority:
-    # (estimated total time, time travelled, internal node, path)
-    pq = [(d1, 0.0, start_x, [start_x])]
-
-    visited = set()
+    # Priority: (estimated total time, time travelled, internal node)
+    pq = [(d1 * HEURISTIC_FACTOR, 0.0, start_x)]
+    best_g = {start_x: 0.0}
+    parent = {}
+    closed = bytearray(len(node_ids))
     nodes_explored = 0
-    deadlined = time.monotonic() + 4.21
 
-    while pq and time.monotonic() < deadlined:
-        estimated, time_travelled, current_row, row_path = heapq.heappop(pq)
+    while pq and time.monotonic() < deadline:
+        _, time_travelled, current_row = heapq.heappop(pq)
+
+        if closed[current_row] or time_travelled > best_g.get(current_row, math.inf):
+            continue
+
         nodes_explored += 1
 
         if current_row == end_x:
-            osm_path = [reverse_position(r) for r in row_path]
-            print(f"✅ Found! {nodes_explored:,} nodes explored, "f"{len(osm_path):,} hops")
-            return time_travelled, osm_path
+            path = []
+            cursor = current_row
+            while cursor != start_x:
+                path.append(cursor)
+                cursor = parent[cursor]
+            path.append(start_x)
+            path.reverse()
 
-        if current_row in visited:
-            continue
+            route = [coordinates[r].tolist() for r in path]
+            print(f"✅ Found! {nodes_explored:,} nodes explored, "f"{len(route):,} hops")
+            return time_travelled, route
 
-        visited.add(current_row)
+        closed[current_row] = 1
+        start_edge = int(indptr[current_row])
+        end_edge = int(indptr[current_row + 1])
 
-        next_candidates, next_weights = return_node(current_row)
+        for edge_idx in range(start_edge, end_edge):
+            if (edge_idx & 1023) == 0 and time.monotonic() >= deadline:
+                return OUT_OF_TIME, None
 
-        for i in range(len(next_candidates)):
-            node_x = int(next_candidates[i])
-
-            if node_x in visited:
+            node_x = int(indices[edge_idx])
+            if closed[node_x]:
                 continue
 
             # data.npy = ETA in seconds
-            weight_x = float(next_weights[i])
-            new_time = time_travelled + weight_x
-            h1 = heuristic_1(node_x, end_lat, end_lon)
+            new_time = time_travelled + float(data[edge_idx])
+            if new_time >= best_g.get(node_x, math.inf):
+                continue
 
-            heapq.heappush(pq,(new_time + h1, new_time, node_x, row_path + [node_x]))
+            best_g[node_x] = new_time
+            parent[node_x] = current_row
+            heuristic = haversine_distance(node_x, end_lat, end_lon) * HEURISTIC_FACTOR
+            heapq.heappush(pq, (new_time + heuristic, new_time, node_x))
 
-    return "out_of_time", "out_of_time"
+    return OUT_OF_TIME, None
 
 coordinates = np.load(".osm_cache/node_coords.npy") #1
+lat_rad = np.deg2rad(coordinates[:, 0])
+lon_rad = np.deg2rad(coordinates[:, 1])
 node_ids = np.load(".osm_cache/node_ids.npy")
 indices = np.load(".osm_cache/indices.npy") #2
 
@@ -279,8 +298,7 @@ A = []
 #start = 2368042870 # (Santa Bárbara Residence)
 start = 1871768924 # (Alameda Coinbra)
 #end = 4363722848 # (Saída Alpha 0)
-#end = 245374595 # (Aeroporto de Guarulhos)
-end = 37354829 # (Alphaville)
+end = 245374595 # (Aeroporto de Guarulhos)
 #end = 4137343158 # (Fazenda Boa Vista)
 #end = 2868730635 # (Vila Galé Angra dos Reis)
 #end = 493141051 # (Praia Grande)
@@ -336,6 +354,9 @@ def find_closest_node(lat, lon):
     404: {"description": "Invalid Start or End Nodes (not found in Database)."}},
 )
 def location_search(payload: RoutingRequest, response: Response, user: dict = Depends(require_auth)):
+    time1 = monotonic()
+    deadline = time1 + ROUTING_TIMEOUT_SECONDS
+
     try:
         node_start = payload.node_start
         node_end = payload.node_end
@@ -346,11 +367,9 @@ def location_search(payload: RoutingRequest, response: Response, user: dict = De
         if node_start < 1 or node_end < 1:
             raise HTTPException(status_code=400,detail="Bad request (Malformed request body)",)
 
-        time1 = monotonic()
+        total_eta, routed = a_star(node_start, node_end, deadline=deadline)
 
-        total_eta, routed = a_star(node_start, node_end)
-
-        if total_eta == "out_of_time":
+        if total_eta is OUT_OF_TIME:
             time2 = (monotonic() - time1) * 1000
 
             return {
@@ -358,9 +377,8 @@ def location_search(payload: RoutingRequest, response: Response, user: dict = De
                 "estimated_time_hours": None,
                 "routed": None,
                 "time_spent": f"{time2:.3f} ms",
-                "detail": "Out of time. The limit for processing is 4210ms.",
+                "detail": f"Out of time. The limit for processing is {ROUTING_TIMEOUT_SECONDS * 1000:.0f}ms.",
             }
-
 
         time_spent = monotonic() - time1
         return {
@@ -450,8 +468,8 @@ def return_health():
 
 try:
     a4 = time.monotonic()
-    total_distance, routed = a_star(start, end)
+    total_eta, routed = a_star(start, end)
     print(f"{time.monotonic() - a4:.5f} seconds")
 
-except Exception:
-    print("****** May not start correctly, components may not be loaded properly.****************")
+except Exception as exc:
+    print(f"****** May not start correctly, components may not be loaded properly. {type(exc).__name__}: {exc}")
