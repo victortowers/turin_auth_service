@@ -153,9 +153,9 @@ jobs:
           curl -fsSL \
             https://raw.githubusercontent.com/systemed/tilemaker/master/resources/config-openmaptiles.json \
             -o data/config-original.json
-          curl -fsSL \
-            https://raw.githubusercontent.com/systemed/tilemaker/master/resources/process-openmaptiles.lua \
-            -o data/process.lua
+          # Tracked, already-patched copy of the upstream OpenMapTiles profile
+          # (see the header in the file for the local changes).
+          cp .github/tilemaker/process-openmaptiles.lua data/process.lua
 
           jq --argjson min "$MINZOOM" --argjson max "$MAXZOOM" '
               del(
@@ -201,6 +201,10 @@ jobs:
                   simplify_algorithm: "visvalingam",
                   repair_polygons: true
                 }
+              | .layers.park_label = {
+                  minzoom: 12,
+                  maxzoom: $max
+                }
             ' data/config-original.json > data/config.json
 
           jq empty data/config.json
@@ -209,6 +213,7 @@ jobs:
             and .layers.building
             and .layers.water
             and .layers.ocean
+            and .layers.park_label
             and .layers.landcover
             and .layers.landuse
             and .layers.park
