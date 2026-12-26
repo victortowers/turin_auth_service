@@ -57,6 +57,7 @@ jobs:
             jq \
             awscli \
             osmium-tool \
+            gdal-bin \
             unzip \
             libboost-dev \
             libboost-filesystem-dev \
@@ -193,7 +194,7 @@ jobs:
               | .layers.ocean = {
                   minzoom: 0,
                   maxzoom: $max,
-                  source: "data/ocean/ne_10m_ocean.shp",
+                  source: "data/ocean/water_polygons.shp",
                   write_to: "water",
                   simplify_below: 12,
                   simplify_level: 0.0003,
@@ -234,19 +235,22 @@ jobs:
           echo "Downloaded Overture building features:"
           ls -lh data/overture-buildings.geojsonseq
 
-      - name: Fetch ocean polygons
+      - name: Fetch and clip ocean polygons
         run: |
           set -Eeuo pipefail
-          # Natural Earth 10m ocean is already in WGS84, which is what
-          # tilemaker requires for shapefiles. Tilemaker clips it to the
-          # config's bounding_box, so no manual clip/reproject is needed.
+          # OSM-derived ocean polygons (WGS84, which is what tilemaker
+          # requires for shapefiles). The full dataset is ~870 MB and
+          # global, so clip it to the bbox before feeding it to tilemaker.
           curl -fsSL \
-            https://naciscdn.org/naturalearth/10m/physical/ne_10m_ocean.zip \
-            -o /tmp/ne_ocean.zip
+            https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip \
+            -o /tmp/water-polygons.zip
+          unzip -oq /tmp/water-polygons.zip -d /tmp/wp
           mkdir -p data/ocean
-          unzip -o /tmp/ne_ocean.zip -d data/ocean
-          test -s data/ocean/ne_10m_ocean.shp
-          ls -lh data/ocean/ne_10m_ocean.*
+          ogr2ogr -f "ESRI Shapefile" data/ocean/water_polygons.shp \
+            /tmp/wp/water-polygons-split-4326/water_polygons.shp \
+            -clipsrc -47.684548 -24.348838 -42.775516 -22.197947
+          test -s data/ocean/water_polygons.shp
+          ls -lh data/ocean/water_polygons.*
 
       - name: Generate PMTiles
         run: |
