@@ -57,6 +57,7 @@ jobs:
             jq \
             awscli \
             osmium-tool \
+            unzip \
             libboost-dev \
             libboost-filesystem-dev \
             libboost-program-options-dev \
@@ -189,6 +190,16 @@ jobs:
                   write_to: "building",
                   simplify_algorithm: "buildings"
                 }
+              | .layers.ocean = {
+                  minzoom: 0,
+                  maxzoom: $max,
+                  source: "data/ocean/ne_10m_ocean.shp",
+                  write_to: "water",
+                  simplify_below: 12,
+                  simplify_level: 0.0003,
+                  simplify_algorithm: "visvalingam",
+                  repair_polygons: true
+                }
             ' data/config-original.json > data/config.json
 
           jq empty data/config.json
@@ -196,6 +207,7 @@ jobs:
             .layers.transportation
             and .layers.building
             and .layers.water
+            and .layers.ocean
             and .layers.landcover
             and .layers.landuse
             and .layers.park
@@ -221,6 +233,20 @@ jobs:
           test -s data/overture-buildings.geojsonseq
           echo "Downloaded Overture building features:"
           ls -lh data/overture-buildings.geojsonseq
+
+      - name: Fetch ocean polygons
+        run: |
+          set -Eeuo pipefail
+          # Natural Earth 10m ocean is already in WGS84, which is what
+          # tilemaker requires for shapefiles. Tilemaker clips it to the
+          # config's bounding_box, so no manual clip/reproject is needed.
+          curl -fsSL \
+            https://naciscdn.org/naturalearth/10m/physical/ne_10m_ocean.zip \
+            -o /tmp/ne_ocean.zip
+          mkdir -p data/ocean
+          unzip -o /tmp/ne_ocean.zip -d data/ocean
+          test -s data/ocean/ne_10m_ocean.shp
+          ls -lh data/ocean/ne_10m_ocean.*
 
       - name: Generate PMTiles
         run: |
