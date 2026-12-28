@@ -5,6 +5,7 @@ compressed sparse-row (CSR) adjacency matrix with scipy.
 
 Pipeline:
   1. pyosmium streams ways tagged highway=*, collects node IDs + edges
+  1b. pyosmium streams type=restriction relations and their member ways
   2. Optional second pass: collect lat/lon for referenced nodes
   3. scipy.sparse.csr_matrix  →  disk via npz
 
@@ -15,12 +16,15 @@ Output files (in <pbf_dir>/.osm_cache/):
   adjacency.npz   — scipy CSR adjacency matrix (float32, unweighted)
   node_ids.npy    — int64 array mapping matrix row → original OSM node ID
   node_coords.npy — float32 (N,2) lat/lon (if --with-coords)
+  restrictions.npz — forbidden/only turn edge pairs from type=restriction relations
 """
-import osmium
-import numpy as np
-from scipy import sparse
+import sys
+import time
 from pathlib import Path
-import time, sys
+
+import numpy as np
+import osmium
+from scipy import sparse
 
 HIGHWAY_CODES = {
     "motorway": 0,
@@ -63,6 +67,13 @@ HIGHWAY_SPEED_KMH = np.array([
     0.0001,   # Unknown Type
 ], dtype=np.float32)
 
+# Turn restrictions that apply to cars. Time-dependent (restriction:conditional),
+# vehicle-specific (restriction:hgv/bus/...) and non-turn values are ignored.
+STANDARD_RESTRICTIONS = {
+    "no_left_turn", "no_right_turn", "no_straight_on", "no_u_turn",
+    "only_left_turn", "only_right_turn", "only_straight_on", "only_u_turn",
+}
+
 # ─── Streaming handler ───────────────────────────────────────────────
 
 class HighwayHandler(osmium.SimpleHandler):
@@ -77,6 +88,7 @@ class HighwayHandler(osmium.SimpleHandler):
         self.edges_highway: list[str] = []
         self.edges_to: list[int] = []
         self.edges_speed: list[float | None] = []
+        self.restrictions: list[tuple[int, int, int, str]] = []
 
     def parse_maxspeed(self, value):
         if not value:
@@ -160,6 +172,33 @@ class HighwayHandler(osmium.SimpleHandler):
                 self.edges_speed.append(maxspeed)
                 self.edge_count += 1
 
+    def relation(self, r):
+        """Collect car-applicable turn restrictions (via-node only)."""
+        tags = {t.k: t.v for t in r.tags}
+        if tags.get("type") != "restriction":
+            return
+        value = (
+            tags.get("restriction")
+            or tags.get("restriction:motorcar")
+            or tags.get("restriction:motor_vehicle")
+        )
+        if value not in STANDARD_RESTRICTIONS:
+            return
+        if "except" in tags:
+            excepted = {x.strip() for x in tags["except"].split(";")}
+            if excepted & {"motorcar", "motor_vehicle", "vehicle"}:
+                return
+        from_way = via_node = to_way = None
+        for m in r.members:
+            if m.role == "from" and m.type == "w":
+                from_way = m.ref
+            elif m.role == "via" and m.type == "n":
+                via_node = m.ref
+            elif m.role == "to" and m.type == "w":
+                to_way = m.ref
+        if from_way and via_node and to_way:
+            self.restrictions.append((from_way, via_node, to_way, value))
+
 class CoordHandler(osmium.SimpleHandler):
     """Second pass: collect lat/lon for every node we care about.
 
@@ -195,6 +234,105 @@ class CoordHandler(osmium.SimpleHandler):
         return lookup
 
 
+class WayNodesHandler(osmium.SimpleHandler):
+    """Collect the ordered node list for a set of way IDs."""
+
+    def __init__(self, wanted: set[int]):
+        super().__init__()
+        self.wanted = wanted
+        self.nodes: dict[int, list[int]] = {}
+
+    def way(self, w):
+        if w.id in self.wanted:
+            self.nodes[w.id] = [n.ref for n in w.nodes]
+
+
+def map_restrictions(restrictions, way_nodes, node_to_idx, indptr, indices):
+    """Resolve OSM turn restrictions to forbidden/allowed edge pairs.
+
+    Returns (forbidden, only, mapped, skipped). ``forbidden`` maps an incoming
+    edge index to a set of forbidden outgoing edge indices; ``only`` maps an
+    incoming edge index to the set of outgoing edges that are allowed.
+    """
+    forbidden: dict[int, set[int]] = {}
+    only: dict[int, set[int]] = {}
+    mapped = skipped = 0
+
+    def edge_index(u_pos: int, v_pos: int):
+        for ei in range(int(indptr[u_pos]), int(indptr[u_pos + 1])):
+            if int(indices[ei]) == v_pos:
+                return ei
+        return None
+
+    for from_way, via_node, to_way, value in restrictions:
+        from_nodes = way_nodes.get(from_way)
+        to_nodes = way_nodes.get(to_way)
+        if not from_nodes or not to_nodes:
+            skipped += 1
+            continue
+        if via_node not in from_nodes or via_node not in to_nodes:
+            skipped += 1
+            continue
+        via_pos = node_to_idx.get(via_node)
+        if via_pos is None:
+            skipped += 1
+            continue
+
+        # Each entry is (edge_index, neighbour_pos) so U-turns can be matched
+        # to the edge that goes back to the same neighbour.
+        in_edges = []
+        for i, n in enumerate(from_nodes):
+            if n == via_node:
+                for j in (i - 1, i + 1):
+                    if 0 <= j < len(from_nodes):
+                        npos = node_to_idx.get(from_nodes[j])
+                        if npos is not None:
+                            e = edge_index(npos, via_pos)
+                            if e is not None:
+                                in_edges.append((e, npos))
+        out_edges = []
+        for i, n in enumerate(to_nodes):
+            if n == via_node:
+                for j in (i - 1, i + 1):
+                    if 0 <= j < len(to_nodes):
+                        npos = node_to_idx.get(to_nodes[j])
+                        if npos is not None:
+                            e = edge_index(via_pos, npos)
+                            if e is not None:
+                                out_edges.append((e, npos))
+        if not in_edges or not out_edges:
+            skipped += 1
+            continue
+
+        mapped += 1
+        if value in ("no_u_turn", "only_u_turn") and from_way == to_way:
+            # Same way on both sides: only the edge back to the incoming
+            # neighbour is a U-turn; continuing straight stays allowed.
+            for ie, in_npos in in_edges:
+                matching = {oe for oe, out_npos in out_edges if out_npos == in_npos}
+                if not matching:
+                    continue
+                if value == "no_u_turn":
+                    forbidden.setdefault(ie, set()).update(matching)
+                elif ie in only:
+                    only[ie] &= matching
+                else:
+                    only[ie] = matching
+        elif value.startswith("no_"):
+            out_set = {oe for oe, _ in out_edges}
+            for ie, _ in in_edges:
+                forbidden.setdefault(ie, set()).update(out_set)
+        else:  # only_*
+            out_set = {oe for oe, _ in out_edges}
+            for ie, _ in in_edges:
+                if ie in only:
+                    only[ie] &= out_set
+                else:
+                    only[ie] = out_set
+
+    return forbidden, only, mapped, skipped
+
+
 # ─── Core builder ────────────────────────────────────────────────────
 
 def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
@@ -212,6 +350,20 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
     print(f"    Directed edges: {handler.edge_count:>12,}")
     print(f"    Unique nodes:   {len(handler.node_ids):>12,}")
     print(f"    Parsed in {t1 - t0:.1f}s")
+
+    # ── Pass 1b: node sequences for ways referenced by turn restrictions ──
+    wanted_ways = set()
+    for from_way, _via, to_way, _value in handler.restrictions:
+        wanted_ways.add(from_way)
+        wanted_ways.add(to_way)
+    way_nodes: dict[int, list[int]] = {}
+    if wanted_ways:
+        print(f"Pass 1b: collecting node sequences for {len(wanted_ways):,} restriction ways...")
+        t1b = time.time()
+        way_nodes_handler = WayNodesHandler(wanted_ways)
+        way_nodes_handler.apply_file(str(pbf_path), locations=False)
+        way_nodes = way_nodes_handler.nodes
+        print(f"    Found {len(way_nodes):,} / {len(wanted_ways):,} ways in {time.time() - t1b:.1f}s")
 
     # ── Build adjacency matrix ──
     print("Pass 2/3: Building CSR adjacency matrix...")
@@ -270,6 +422,15 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
 
     print(f"    Matrix: {N:,} × {N:,}, {adj.nnz:,} stored entries")
     print(f"    Built in {time.time() - t2:.1f}s")
+
+    # ── Resolve turn restrictions to edge pairs ──
+    forbidden, only, mapped, skipped = map_restrictions(
+        handler.restrictions, way_nodes, node_to_idx, adj.indptr, adj.indices
+    )
+    print(
+        f"    Turn restrictions: {len(handler.restrictions):,} parsed, "
+        f"{mapped:,} mapped, {skipped:,} skipped"
+    )
 
     # ── Pass 3 (optional): collect coordinates ──
     coords_array = None
@@ -340,6 +501,19 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
     if edge_data is not None:
         np.save(cache_dir / "edge_eta.npy", edge_data.astype(np.float32))
     np.save(cache_dir / "node_ids.npy",     node_list)
+
+    forbidden_in = np.fromiter((ie for ie, outs in forbidden.items() for _ in outs), dtype=np.int32)
+    forbidden_out = np.fromiter((oe for outs in forbidden.values() for oe in outs), dtype=np.int32)
+    only_in = np.fromiter((ie for ie, outs in only.items() for _ in outs), dtype=np.int32)
+    only_out = np.fromiter((oe for outs in only.values() for oe in outs), dtype=np.int32)
+    np.savez(
+        cache_dir / "restrictions.npz",
+        forbidden_in=forbidden_in,
+        forbidden_out=forbidden_out,
+        only_in=only_in,
+        only_out=only_out,
+    )
+    print(f"    restrictions.npz  {len(forbidden_in):,} forbidden pairs, {len(only_in):,} only pairs")
 
     if coords_array is not None:
         np.save(cache_dir / "node_coords.npy", coords_array)

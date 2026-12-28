@@ -7,7 +7,7 @@ from psycopg_pool import ConnectionPool
 from firebase_admin import auth, exceptions, credentials
 from pydantic import BaseModel, Field, ConfigDict
 from time import monotonic
-import scipy.sparse as sp
+from array import array
 import firebase_admin
 import numpy as np
 import datetime
@@ -27,6 +27,10 @@ MAX_EDGE_SPEED_KMH = 120.0  # Must be >= max(edge_speed.npy) for admissibility.
 # Set to 1.0 for strict optimality.
 HEURISTIC_WEIGHT = 2.0
 HEURISTIC_FACTOR = (3600.0 / MAX_EDGE_SPEED_KMH) * HEURISTIC_WEIGHT
+# Penalty (seconds) for reversing direction at a node. Turn restrictions alone
+# can be bypassed by U-turning at the next node and approaching from the other
+# side; this makes the legal ramp/loop cheaper.
+UTURN_PENALTY_SECONDS = 30.0
 
 OUT_OF_TIME = object()
 
@@ -186,6 +190,12 @@ def haversine_distance(lat1, lon1, target_lat, target_lon):
 
     return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
 
+def heuristic_km(lat1, lon1, target_lat, target_lon):
+    """Fast equirectangular distance (radians) for the A* heuristic."""
+    dlat = target_lat - lat1
+    dlon = (target_lon - lon1) * math.cos(lat1)
+    return EARTH_RADIUS_KM * math.hypot(dlat, dlon)
+
 def route_distance_km(route):
     total_distance = 0.0
     for (lat1, lon1), (lat2, lon2) in zip(route, route[1:]):
@@ -207,82 +217,150 @@ def a_star(start1, end1, deadline=None):
     if deadline is None:
         deadline = time.monotonic() + ROUTING_TIMEOUT_SECONDS
 
-    end_lat = float(lat_rad[end_x])
-    end_lon = float(lon_rad[end_x])
+    end_lat = lat_rad[end_x]
+    end_lon = lon_rad[end_x]
     d1 = haversine_distance(
-        float(lat_rad[start_x]), float(lon_rad[start_x]), end_lat, end_lon
+        lat_rad[start_x], lon_rad[start_x], end_lat, end_lon
     )
 
     print(f"Route: OSM {start1} ({start_x}) to OSM {end1} ({end_x})")
     print(f"Straight distance is {d1:.4f} kilometres")
 
-    # Priority: (estimated total time, time travelled, internal node)
-    pq = [(d1 * HEURISTIC_FACTOR, 0.0, start_x)]
-    best_g = {start_x: 0.0}
+    if start_x == end_x:
+        return 0.0, [coordinates[start_x].tolist()]
+
+    # Edge-based A*: the state is a directed edge (u -> v), so turn restrictions
+    # (from_way, via_node, to_way) and U-turns can be checked between consecutive
+    # edges. Priority: (estimated total time, time travelled, edge, source node).
+    # Local aliases keep the hot loop off global lookups.
+    indices_l = indices
+    data_l = data
+    indptr_l = indptr
+    lat_l = lat_rad
+    lon_l = lon_rad
+    forbidden_l = forbidden
+    only_l = only
+    heappush = heapq.heappush
+    heappop = heapq.heappop
+    heuristic_factor = HEURISTIC_FACTOR
+    uturn_penalty = UTURN_PENALTY_SECONDS
+    monotonic = time.monotonic
+
+    pq = []
+    best_g = {}
     parent = {}
-    closed = bytearray(len(node_ids))
+    closed = bytearray(len(data_l))
     nodes_explored = 0
 
-    while pq and time.monotonic() < deadline:
-        _, time_travelled, current_row = heapq.heappop(pq)
+    for edge_idx in range(indptr_l[start_x], indptr_l[start_x + 1]):
+        node_x = indices_l[edge_idx]
+        new_time = data_l[edge_idx]
+        best_g[edge_idx] = new_time
+        parent[edge_idx] = -1
+        heuristic = heuristic_km(
+            lat_l[node_x], lon_l[node_x], end_lat, end_lon
+        ) * heuristic_factor
+        heappush(pq, (new_time + heuristic, new_time, edge_idx, start_x))
 
-        if closed[current_row] or time_travelled > best_g.get(current_row, math.inf):
+    while pq:
+        if (nodes_explored & 4095) == 0 and monotonic() >= deadline:
+            return OUT_OF_TIME, None
+        _, time_travelled, edge_idx, source_row = heappop(pq)
+
+        if closed[edge_idx] or time_travelled > best_g[edge_idx]:
             continue
 
         nodes_explored += 1
+        current_row = indices_l[edge_idx]
 
         if current_row == end_x:
-            path = []
-            cursor = current_row
-            while cursor != start_x:
-                path.append(cursor)
+            edges = []
+            cursor = edge_idx
+            while cursor != -1:
+                edges.append(cursor)
                 cursor = parent[cursor]
-            path.append(start_x)
-            path.reverse()
-
+            edges.reverse()
+            path = [start_x] + [indices_l[e] for e in edges]
             route = [coordinates[r].tolist() for r in path]
-            print(f"✅ Found! {nodes_explored:,} nodes explored, "f"{len(route):,} hops")
+            print(f"✅ Found! {nodes_explored:,} edges explored, "f"{len(route):,} hops")
             return time_travelled, route
 
-        closed[current_row] = 1
-        start_edge = int(indptr[current_row])
-        end_edge = int(indptr[current_row + 1])
+        closed[edge_idx] = 1
+        forbidden_out = forbidden_l.get(edge_idx)
+        only_out = only_l.get(edge_idx)
+        start_edge = indptr_l[current_row]
+        end_edge = indptr_l[current_row + 1]
 
-        for edge_idx in range(start_edge, end_edge):
-            if (edge_idx & 1023) == 0 and time.monotonic() >= deadline:
+        for next_edge in range(start_edge, end_edge):
+            if (next_edge & 1023) == 0 and monotonic() >= deadline:
                 return OUT_OF_TIME, None
 
-            node_x = int(indices[edge_idx])
-            if closed[node_x]:
+            if only_out is not None and next_edge not in only_out:
+                continue
+            if forbidden_out is not None and next_edge in forbidden_out:
+                continue
+
+            node_x = indices_l[next_edge]
+            if closed[next_edge]:
                 continue
 
             # data.npy = ETA in seconds
-            new_time = time_travelled + float(data[edge_idx])
-            if new_time >= best_g.get(node_x, math.inf):
+            new_time = time_travelled + data_l[next_edge]
+            if node_x == source_row:
+                new_time += uturn_penalty
+            prev = best_g.get(next_edge)
+            if prev is not None and new_time >= prev:
                 continue
 
-            best_g[node_x] = new_time
-            parent[node_x] = current_row
-            heuristic = haversine_distance(
-                float(lat_rad[node_x]), float(lon_rad[node_x]), end_lat, end_lon
-            ) * HEURISTIC_FACTOR
-            heapq.heappush(pq, (new_time + heuristic, new_time, node_x))
+            best_g[next_edge] = new_time
+            parent[next_edge] = edge_idx
+            heuristic = heuristic_km(
+                lat_l[node_x], lon_l[node_x], end_lat, end_lon
+            ) * heuristic_factor
+            heappush(pq, (new_time + heuristic, new_time, next_edge, current_row))
 
     return OUT_OF_TIME, None
 
-coordinates = np.load(".osm_cache/node_coords.npy") #1
-lat_rad = np.deg2rad(coordinates[:, 0])
-lon_rad = np.deg2rad(coordinates[:, 1])
-node_ids = np.load(".osm_cache/node_ids.npy")
-indices = np.load(".osm_cache/indices.npy") #2
+def _load_array(path, typecode):
+    """Load a .npy file into a compact array.array (faster scalar indexing)."""
+    out = array(typecode)
+    out.frombytes(np.load(path).tobytes())
+    return out
 
-data = np.load(".osm_cache/data.npy") #3
+coordinates = np.load(".osm_cache/node_coords.npy") #1
+lat_rad = array("f")
+lat_rad.frombytes(np.deg2rad(coordinates[:, 0]).tobytes())
+lon_rad = array("f")
+lon_rad.frombytes(np.deg2rad(coordinates[:, 1]).tobytes())
+node_ids = np.load(".osm_cache/node_ids.npy")
+indices = _load_array(".osm_cache/indices.npy", "i") #2
+
+data = _load_array(".osm_cache/data.npy", "f") #3
 shape = np.load(".osm_cache/shape.npy", mmap_mode="r")
-indptr = np.load(".osm_cache/indptr.npy") #4
+indptr = _load_array(".osm_cache/indptr.npy", "i") #4
 #edge_distance = np.load(".osm_cache/edge_distance.npy", mmap_mode="r")
 #edge_speed = np.load(".osm_cache/edge_speed.npy", mmap_mode="r")
 
-A = sp.csr_matrix((data, indices, indptr), shape=tuple(shape))
+# Turn restrictions resolved by osm14.py: forbidden (in_edge -> out_edges) and
+# only (in_edge -> allowed out_edges). Missing file = no restrictions (old cache).
+forbidden: dict[int, set[int]] = {}
+only: dict[int, set[int]] = {}
+try:
+    with np.load(".osm_cache/restrictions.npz") as _restrictions:
+        for a, b in zip(
+            _restrictions["forbidden_in"].tolist(),
+            _restrictions["forbidden_out"].tolist(),
+        ):
+            forbidden.setdefault(a, set()).add(b)
+        for a, b in zip(
+            _restrictions["only_in"].tolist(),
+            _restrictions["only_out"].tolist(),
+        ):
+            only.setdefault(a, set()).add(b)
+except FileNotFoundError:
+    pass
+
+data_view = np.frombuffer(data, dtype=np.float32)
 benchmark_count = 1_000_000
 random_indices = np.random.randint(
     0,
@@ -291,10 +369,10 @@ random_indices = np.random.randint(
     dtype=np.intp,
 )
 
-_ = data[random_indices].sum()
+_ = data_view[random_indices].sum()
 
 start = time.perf_counter()
-result = data[random_indices].sum()
+result = data_view[random_indices].sum()
 elapsed = time.perf_counter() - start
 
 print(
@@ -302,8 +380,7 @@ print(
     f"{benchmark_count:,} accesses in {elapsed:.4f}s (expected 0.020s)",
     flush=True,
 )
-print("nodes:", A.shape[0], "| directed edges:", A.nnz,"| avg degree: %.2f" % (A.nnz / A.shape[0]))
-A = []
+print("nodes:", int(shape[0]), "| directed edges:", len(data), "| avg degree: %.2f" % (len(data) / int(shape[0])))
 #start = 1871769061
 #start = 31935580 # (Aeroporto de Viracopos)
 #start = 1001568698 # (Residência Cidade Jardim)

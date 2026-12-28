@@ -49,9 +49,13 @@ steps:
           --output /workspace/turin_build/sudeste2.osm.pbf \
           /workspace/turin_build/sudeste.osm.pbf
 
+        # Keep turn-restriction relations as well as the road ways. Without
+        # r/type=restriction, tags-filter drops every relation and the graph
+        # builder cannot enforce no_left_turn / only_straight_on etc.
         osmium tags-filter /workspace/turin_build/sudeste2.osm.pbf \
           --verbose \
           w/highway=motorway,trunk,primary,secondary,tertiary,unclassified,residential,living_street,service,motorway_link,trunk_link,primary_link,secondary_link,tertiary_link \
+          r/type=restriction \
           -o /workspace/turin_build/sudeste-extract.osm.pbf
 
   # 4. Run Python processor
