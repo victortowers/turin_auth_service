@@ -595,22 +595,21 @@ def return_health():
     return {"message": "200 OK"}
 
 @app.get("/api/terms/check")
-def check_terms(turin_session: str = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
-    if not turin_session:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
+def check_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
     try:
         with pooled.connection() as conn:
             term1 = conn.execute("SELECT terms FROM users WHERE user_id = %s", (user.get("uid", "None"),)).fetchone()
 
-            if term1 is None:
-                raise HTTPException(status_code=404, detail="User not found")
-
-            if term1[0] is False:
-                raise HTTPException(status_code=403, detail="Terms not accepted")
-
-    except Exception as e:
+    except Exception:
         raise HTTPException(status_code=403, detail="Unable to check Terms Service. Try again later.")
+
+    if term1 is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if term1[0] is False:
+        raise HTTPException(status_code=403, detail="Terms not accepted")
+
+    return {"message": "Terms have been accepted", "status": 200}
 
 @app.post("/api/terms/accept")
 def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
@@ -619,7 +618,7 @@ def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure
 
     try:
         with pooled.connection() as conn:
-            conn.execute("UPDATE users SET terms = 'TRUE' WHERE user_id = %s", (user.get("uid"),))
+            conn.execute("UPDATE users SET terms = TRUE WHERE user_id = %s", (user.get("uid"),))
             return {"message": "TERMS OK", "status": "200"}
 
     except (
