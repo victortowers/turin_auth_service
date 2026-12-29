@@ -594,6 +594,24 @@ def session_logout(response: Response, turin_session: str | None = Cookie(defaul
 def return_health():
     return {"message": "200 OK"}
 
+@app.get("/api/terms/check")
+def check_terms(turin_session: str = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    if not turin_session:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    try:
+        with pooled.connection() as conn:
+            term1 = conn.execute("SELECT terms FROM users WHERE user_id = %s", (user.get("uid", "None"),)).fetchone()
+
+            if term1 is None:
+                raise HTTPException(status_code=404, detail="User not found")
+
+            if term1[0] is False:
+                raise HTTPException(status_code=403, detail="Terms not accepted")
+
+    except Exception as e:
+        raise HTTPException(status_code=403, detail="Unable to check Terms Service. Try again later.")
+
 @app.post("/api/terms/accept")
 def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
     if not turin_session:
