@@ -74,6 +74,11 @@ STANDARD_RESTRICTIONS = {
     "only_left_turn", "only_right_turn", "only_straight_on", "only_u_turn",
 }
 
+# Access values that are allowed only as a fallback when no unrestricted route
+# exists (e.g. gated communities tagged access=destination, private roads).
+FALLBACK_ACCESS = {"private", "destination"}
+ACCESS_KEYS = ("access", "vehicle", "motor_vehicle", "motorcar")
+
 # ─── Streaming handler ───────────────────────────────────────────────
 
 class HighwayHandler(osmium.SimpleHandler):
@@ -88,6 +93,7 @@ class HighwayHandler(osmium.SimpleHandler):
         self.edges_highway: list[str] = []
         self.edges_to: list[int] = []
         self.edges_speed: list[float | None] = []
+        self.edges_restricted: list[int] = []
         self.restrictions: list[tuple[int, int, int, str]] = []
 
     def parse_maxspeed(self, value):
@@ -127,6 +133,8 @@ class HighwayHandler(osmium.SimpleHandler):
         if highway is None:
             return
 
+        restricted = int(any(w.tags.get(key) in FALLBACK_ACCESS for key in ACCESS_KEYS))
+
         maxspeed = self.parse_maxspeed(w.tags.get("maxspeed"))
 
         # Collect ordered node references for this way
@@ -163,6 +171,7 @@ class HighwayHandler(osmium.SimpleHandler):
             self.edges_to.append(b)
             self.edges_highway.append(highway)
             self.edges_speed.append(maxspeed)
+            self.edges_restricted.append(restricted)
             self.edge_count += 1
 
             if is_bidirectional:
@@ -170,6 +179,7 @@ class HighwayHandler(osmium.SimpleHandler):
                 self.edges_to.append(a)
                 self.edges_highway.append(highway)
                 self.edges_speed.append(maxspeed)
+                self.edges_restricted.append(restricted)
                 self.edge_count += 1
 
     def relation(self, r):
@@ -388,18 +398,20 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
         else HIGHWAY_SPEED_KMH[HIGHWAY_CODES.get(h, HIGHWAY_UNKNOWN)]
         for speed, h in zip(handler.edges_speed, handler.edges_highway)
     ], dtype=np.float32)
+    raw_restricted = np.array(handler.edges_restricted, dtype=np.uint8)
 
-    # Deduplicate edges while preserving BOTH highway type and speed.
+    # Deduplicate edges while preserving highway type, speed, and access flag.
     edge_map = {}
-    for r, c, highway, speed in zip(rows, cols, highway_codes, edge_speeds):
+    for r, c, highway, speed, restricted in zip(rows, cols, highway_codes, edge_speeds, raw_restricted):
         key = (int(r), int(c))
         if key not in edge_map:
-            edge_map[key] = (highway, speed)
+            edge_map[key] = (highway, speed, restricted)
 
     unique_rows = np.fromiter((r for r, _ in edge_map), dtype=np.int32)
     unique_cols = np.fromiter((c for _, c in edge_map), dtype=np.int32)
-    unique_highway = np.fromiter((h for h, _ in edge_map.values()), dtype=np.uint8)
-    unique_speed = np.fromiter((s for _, s in edge_map.values()), dtype=np.float32)
+    unique_highway = np.fromiter((h for h, _, _ in edge_map.values()), dtype=np.uint8)
+    unique_speed = np.fromiter((s for _, s, _ in edge_map.values()), dtype=np.float32)
+    unique_restricted = np.fromiter((r for _, _, r in edge_map.values()), dtype=np.uint8)
 
     # Build CSR with speed as data so scipy reorders it into CSR order.
     adj = sparse.csr_matrix(
@@ -415,6 +427,14 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
     )
     adj_highway.sort_indices()
     edge_highway = adj_highway.data.astype(np.uint8)
+
+    # Reorder fallback-access flags identically (same sparsity pattern).
+    adj_restricted = sparse.csr_matrix(
+        (unique_restricted, (unique_rows, unique_cols)),
+        shape=(N, N),
+    )
+    adj_restricted.sort_indices()
+    edge_restricted = adj_restricted.data.astype(np.uint8)
 
     # Speeds are now aligned 1:1 with adj.data / adj.indices.
     csr_speeds = adj.data.astype(np.float32).copy()
@@ -498,6 +518,7 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
 
     np.save(cache_dir / "edge_highway.npy", edge_highway.astype(np.float32))
     np.save(cache_dir / "edge_speed.npy",   csr_speeds.astype(np.float32))
+    np.save(cache_dir / "restricted.npy",   edge_restricted.astype(np.uint8))
     if edge_data is not None:
         np.save(cache_dir / "edge_eta.npy", edge_data.astype(np.float32))
     np.save(cache_dir / "node_ids.npy",     node_list)

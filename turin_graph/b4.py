@@ -33,6 +33,7 @@ HEURISTIC_FACTOR = (3600.0 / MAX_EDGE_SPEED_KMH) * HEURISTIC_WEIGHT
 UTURN_PENALTY_SECONDS = 30.0
 
 OUT_OF_TIME = object()
+NO_ROUTE = object()
 
 dotenv.load_dotenv()
 service_account_str = os.getenv("SERVICE_CREDENTIALS")
@@ -95,7 +96,6 @@ app.add_middleware(
 
 ALLOWED_ORIGINS = {
     "https://turinflow.com.br",
-    "https://www.turinflow.com.br",
 }
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -114,10 +114,6 @@ async def csrf_protection(request: Request, call_next):
             )
 
     return await call_next(request)
-
-class LoginRequest(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
-    id_token: str = Field(..., alias="idToken")
 
 def encrypt(value) -> str:
     nonce = secrets.token_bytes(12)
@@ -207,27 +203,9 @@ def route_distance_km(route):
         )
     return total_distance
 
-def a_star(start1, end1, deadline=None):
-    try:
-        start_x = find_position(start1)
-        end_x = find_position(end1)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Invalid Start or End Nodes.") from exc
-
-    if deadline is None:
-        deadline = time.monotonic() + ROUTING_TIMEOUT_SECONDS
-
+def _a_star_search(start_x, end_x, deadline, allow_restricted):
     end_lat = lat_rad[end_x]
     end_lon = lon_rad[end_x]
-    d1 = haversine_distance(
-        lat_rad[start_x], lon_rad[start_x], end_lat, end_lon
-    )
-
-    print(f"Route: OSM {start1} ({start_x}) to OSM {end1} ({end_x})")
-    print(f"Straight distance is {d1:.4f} kilometres")
-
-    if start_x == end_x:
-        return 0.0, [coordinates[start_x].tolist()]
 
     # Edge-based A*: the state is a directed edge (u -> v), so turn restrictions
     # (from_way, via_node, to_way) and U-turns can be checked between consecutive
@@ -240,6 +218,7 @@ def a_star(start1, end1, deadline=None):
     lon_l = lon_rad
     forbidden_l = forbidden
     only_l = only
+    restricted_l = restricted
     heappush = heapq.heappush
     heappop = heapq.heappop
     heuristic_factor = HEURISTIC_FACTOR
@@ -253,6 +232,8 @@ def a_star(start1, end1, deadline=None):
     nodes_explored = 0
 
     for edge_idx in range(indptr_l[start_x], indptr_l[start_x + 1]):
+        if not allow_restricted and restricted_l and restricted_l[edge_idx]:
+            continue
         node_x = indices_l[edge_idx]
         new_time = data_l[edge_idx]
         best_g[edge_idx] = new_time
@@ -295,6 +276,8 @@ def a_star(start1, end1, deadline=None):
             if (next_edge & 1023) == 0 and monotonic() >= deadline:
                 return OUT_OF_TIME, None
 
+            if not allow_restricted and restricted_l and restricted_l[next_edge]:
+                continue
             if only_out is not None and next_edge not in only_out:
                 continue
             if forbidden_out is not None and next_edge in forbidden_out:
@@ -319,7 +302,49 @@ def a_star(start1, end1, deadline=None):
             ) * heuristic_factor
             heappush(pq, (new_time + heuristic, new_time, next_edge, current_row))
 
-    return OUT_OF_TIME, None
+    return NO_ROUTE, None
+
+
+def a_star(start1, end1, deadline=None, allow_restricted=False):
+    try:
+        start_x = find_position(start1)
+        end_x = find_position(end1)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Invalid Start or End Nodes.") from exc
+
+    if deadline is None:
+        deadline = time.monotonic() + ROUTING_TIMEOUT_SECONDS
+
+    end_lat = lat_rad[end_x]
+    end_lon = lon_rad[end_x]
+    d1 = haversine_distance(
+        lat_rad[start_x], lon_rad[start_x], end_lat, end_lon
+    )
+
+    print(f"Route: OSM {start1} ({start_x}) to OSM {end1} ({end_x})")
+    print(f"Straight distance is {d1:.4f} kilometres")
+
+    if start_x == end_x:
+        return 0.0, [coordinates[start_x].tolist()]
+
+    if allow_restricted:
+        result = _a_star_search(start_x, end_x, deadline, True)
+        return (OUT_OF_TIME, None) if result[0] is NO_ROUTE else result
+
+    # Primary pass: avoid fallback-access edges (private/destination). Reserve
+    # half the remaining time for a fallback pass in case the destination is
+    # only reachable through one of those roads.
+    now = time.monotonic()
+    remaining = deadline - now
+    primary_deadline = now + remaining * 0.5 if remaining > 0 else now
+    result = _a_star_search(start_x, end_x, primary_deadline, False)
+    if result[0] is not NO_ROUTE and result[0] is not OUT_OF_TIME:
+        return result
+
+    result = _a_star_search(start_x, end_x, deadline, True)
+    if result[0] is NO_ROUTE:
+        return OUT_OF_TIME, None
+    return result
 
 def _load_array(path, typecode):
     """Load a .npy file into a compact array.array (faster scalar indexing)."""
@@ -338,6 +363,14 @@ indices = _load_array(".osm_cache/indices.npy", "i") #2
 data = _load_array(".osm_cache/data.npy", "f") #3
 shape = np.load(".osm_cache/shape.npy", mmap_mode="r")
 indptr = _load_array(".osm_cache/indptr.npy", "i") #4
+
+# Edges marked by osm14.py as fallback-only (access=private/destination).
+# Missing file = no fallback edges (old cache).
+try:
+    _restricted = np.load(".osm_cache/restricted.npy").astype(np.uint8)
+    restricted = bytearray(_restricted.tobytes()) if len(_restricted) == len(data) else bytearray()
+except FileNotFoundError:
+    restricted = bytearray()
 #edge_distance = np.load(".osm_cache/edge_distance.npy", mmap_mode="r")
 #edge_speed = np.load(".osm_cache/edge_speed.npy", mmap_mode="r")
 
@@ -507,12 +540,12 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
         ) from None
 
     return {
-        "message": "Hello, " + claims.get("name", "User") + "!",
+        "message": "Hello, " + (claims.get("name") or "User") + "!",
         "uid": claims["uid"],
-        "email": claims.get("email", "None"),
-        "email_verified": claims.get("email_verified", "None"),
+        "email": claims.get("email") or "None",
+        "email_verified": claims.get("email_verified") or "None",
         "login_method": claims.get("firebase", {}).get("sign_in_provider", None),
-        "name": claims.get("name", "User"),
+        "name": claims.get("name") or "User",
         "expiry": claims.get("exp", "-1"),
         "picture": claims.get("picture")
     }
@@ -524,14 +557,18 @@ def session_login(payload: LoginRequest, response: Response):
     try:
         decoded_claims = auth.verify_id_token(id_token, check_revoked=True)
         # Only process if the user signed in within the last 5 minutes.
-        if time.time() - decoded_claims.get("auth_time", 300) > 2 * 60:
+        if time.time() - decoded_claims.get("auth_time", 300) > 5 * 60:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail = "Sign-In is required")
 
         expired_in = datetime.timedelta(days=7)
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
         claimed = auth.verify_session_cookie(session_cookie)
         ad1 = encrypt(session_cookie)
+        uidx = claimed.get("uid")
         with pooled.connection() as conn:
+            if conn.execute("SELECT * FROM users WHERE user_id = %s", (uidx,)).fetchone() is None:
+                conn.execute("INSERT INTO users (user_id, email_hash) VALUES (%s, %s)",(uidx, sha256(claimed.get('email') or '[EMAIL]')))
+
             conn.execute("INSERT INTO sessions (user_id, session_id, expiry, revocation) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days', 'False')", (claimed.get('uid', 'none'), sha256(ad1),))
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
@@ -547,14 +584,39 @@ def session_login(payload: LoginRequest, response: Response):
 def session_logout(response: Response, turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session")):
     response.delete_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", httponly=True, secure=True, samesite="lax")
 
-    with pooled.connection() as conn:
-        conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
+    if turin_session:
+        with pooled.connection() as conn:
+            conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
 
     return {"status": "200", "message": "Logged out successfully."}
 
 @app.get("/health")
 def return_health():
     return {"message": "200 OK"}
+
+@app.post("/api/terms/accept")
+def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    if not turin_session:
+        raise HTTPException(status_code=401,detail="Not authenticated, unable to accept Terms.")
+
+    try:
+        with pooled.connection() as conn:
+            conn.execute("UPDATE users SET terms = 'TRUE' WHERE user_id = %s", (user.get("uid"),))
+            return {"message": "TERMS OK", "status": "200"}
+
+    except (
+        auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session",
+        ) from None
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail="Bad Request",
+        ) from None
 
 try:
     a4 = time.monotonic()

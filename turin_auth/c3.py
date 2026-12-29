@@ -76,7 +76,6 @@ app.add_middleware(
 
 ALLOWED_ORIGINS = {
     "https://turinflow.com.br",
-    "https://www.turinflow.com.br",
 }
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -128,7 +127,11 @@ def session_login(payload: LoginRequest, response: Response):
         session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
         claimed = auth.verify_session_cookie(session_cookie)
         ad1 = encrypt(session_cookie)
+        uidx = claimed.get("uid")
         with pooled.connection() as conn:
+            if conn.execute("SELECT * FROM users WHERE user_id = %s", (uidx,)).fetchone() is None:
+                conn.execute("INSERT INTO users (user_id, email_hash) VALUES (%s, %s)",(uidx, sha256(claimed.get('email', 'a@a.com'))))
+
             conn.execute("INSERT INTO sessions (user_id, session_id, expiry, revocation) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days', 'False')", (claimed.get('uid', 'none'), sha256(ad1),))
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
@@ -229,3 +232,27 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
 @app.get("/health")
 def return_health():
     return {"message": "200 OK"}
+
+@app.post("/api/terms/accept")
+def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    if not turin_session:
+        raise HTTPException(status_code=401,detail="Not authenticated, unable to accept Terms.")
+
+    try:
+        with pooled.connection() as conn:
+            conn.execute("UPDATE users SET terms = 'TRUE' WHERE user_id = %s", (user.get("uid"),))
+            return {"message": "TERMS OK", "status": "200"}
+
+    except (
+        auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session",
+        ) from None
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=400,
+            detail="Bad Request",
+        ) from None
