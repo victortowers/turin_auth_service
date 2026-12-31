@@ -17,6 +17,8 @@ Output files (in <pbf_dir>/.osm_cache/):
   node_ids.npy    — int64 array mapping matrix row → original OSM node ID
   node_coords.npy — float32 (N,2) lat/lon (if --with-coords)
   restrictions.npz — forbidden/only turn edge pairs from type=restriction relations
+  landmark_dist_u16_k{k}.npy — (k, N) uint16 ALT landmark distances
+  landmark_nodes_k{k}.npy    — (k,) landmark node row indices
 """
 import sys
 import time
@@ -343,9 +345,69 @@ def map_restrictions(restrictions, way_nodes, node_to_idx, indptr, indices):
     return forbidden, only, mapped, skipped
 
 
+# ─── ALT landmarks ───────────────────────────────────────────────────
+
+LANDMARK_SCALE = 2  # seconds per uint16 unit; runtime subtracts one unit so the bound stays admissible
+LANDMARK_INF = 65535
+
+
+def _select_landmarks(coords: np.ndarray, candidates: np.ndarray, k: int, seed: int = 0) -> np.ndarray:
+    """Farthest-point sampling over up to 20k candidate nodes."""
+    rng = np.random.default_rng(seed)
+    sample = rng.choice(candidates, size=min(20000, len(candidates)), replace=False)
+    pts = coords[sample]
+    center = pts.mean(axis=0)
+    first = int(np.argmin(((pts - center) ** 2).sum(axis=1)))
+    chosen = [first]
+    min_d = ((pts - pts[first]) ** 2).sum(axis=1)
+    for _ in range(k - 1):
+        nxt = int(np.argmax(min_d))
+        chosen.append(nxt)
+        d = ((pts - pts[nxt]) ** 2).sum(axis=1)
+        min_d = np.minimum(min_d, d)
+    return sample[chosen]
+
+
+def build_landmarks_u16(adj, coords: np.ndarray, node_ids: np.ndarray, k: int = 12, seed: int = 0):
+    """Build the quantized ALT landmark table for a weighted CSR graph.
+
+    Distances are floor(d / LANDMARK_SCALE) in uint16; unreachable nodes are
+    LANDMARK_INF. The runtime subtracts one unit of LANDMARK_SCALE before
+    multiplying by the scale, keeping the heuristic admissible.
+    """
+    from scipy.sparse.csgraph import connected_components, dijkstra
+
+    N = len(node_ids)
+    g = sparse.csr_matrix(
+        (adj.data.astype(np.float64), adj.indices, adj.indptr), shape=adj.shape
+    )
+
+    _, labels = connected_components(g, directed=False)
+    main_mask = labels == int(np.bincount(labels).argmax())
+    out_deg = np.diff(adj.indptr)
+    candidates = np.nonzero((out_deg > 0) & main_mask)[0]
+    if len(candidates) == 0:
+        raise ValueError("graph has no nodes with outgoing edges for landmark selection")
+    lm_nodes = _select_landmarks(coords, candidates, k, seed)
+
+    dist_table = np.empty((k, N), dtype=np.uint16)
+    for i, lm in enumerate(lm_nodes):
+        t0 = time.time()
+        d = dijkstra(g, directed=True, indices=int(lm), return_predecessors=False)
+        q = np.floor(d / LANDMARK_SCALE)
+        q[~np.isfinite(q)] = LANDMARK_INF
+        np.clip(q, 0, LANDMARK_INF, out=q)
+        dist_table[i] = q.astype(np.uint16)
+        print(
+            f"    landmark {i + 1}/{k}: node {int(lm)} (OSM {int(node_ids[lm])}), "
+            f"finite {int(np.isfinite(d).sum()):,}, {time.time() - t0:.2f}s"
+        )
+    return lm_nodes, dist_table
+
+
 # ─── Core builder ────────────────────────────────────────────────────
 
-def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
+def build_graph_streaming(pbf_path: Path, with_coords: bool = False, landmark_k: int = 12):
     cache_dir = pbf_path.parent / ".osm_cache"
     cache_dir.mkdir(exist_ok=True)
 
@@ -539,6 +601,29 @@ def build_graph_streaming(pbf_path: Path, with_coords: bool = False):
     if coords_array is not None:
         np.save(cache_dir / "node_coords.npy", coords_array)
 
+    # Release build-time structures before the landmark Dijkstras (they can be large).
+    del handler, way_nodes, node_to_idx, edge_map
+    del rows, cols, highway_codes, edge_speeds, raw_restricted
+    del unique_rows, unique_cols, unique_highway, unique_speed, unique_restricted
+    del adj_highway, adj_restricted, csr_speeds, forbidden, only
+    del edge_restricted, edge_highway
+    if coords_array is not None:
+        del coord_handler, new_data, edge_data
+
+    if landmark_k > 0 and coords_array is not None:
+        print(f"Pass 4: Building ALT landmarks (k={landmark_k})...")
+        t_lm = time.time()
+        lm_nodes, lm_dist = build_landmarks_u16(adj_csr, coords_array, node_list, k=landmark_k)
+        dist_path = cache_dir / f"landmark_dist_u16_k{landmark_k}.npy"
+        nodes_path = cache_dir / f"landmark_nodes_k{landmark_k}.npy"
+        np.save(dist_path, lm_dist)
+        np.save(nodes_path, lm_nodes)
+        print(f"    {dist_path.name}  {lm_dist.nbytes / 1e6:.1f} MB")
+        print(f"    landmarks: {[int(node_list[n]) for n in lm_nodes]}")
+        print(f"    Built in {time.time() - t_lm:.1f}s")
+    elif landmark_k > 0:
+        print("Skipping ALT landmarks (requires --with-coords).")
+
     data_mb = (cache_dir / "data.npy").stat().st_size / 1e6
     indices_mb = (cache_dir / "indices.npy").stat().st_size / 1e6
     indptr_mb = (cache_dir / "indptr.npy").stat().st_size / 1e6
@@ -570,10 +655,12 @@ if __name__ == "__main__":
     parser.add_argument("pbf", help="Input .osm.pbf file")
     parser.add_argument("--with-coords", action="store_true",
                         help="Also extract lat/lon for each node (second pass)")
+    parser.add_argument("--landmark-k", type=int, default=12,
+                        help="Number of ALT landmarks to build (0 disables; default 12)")
     args = parser.parse_args()
 
     pbf = Path(args.pbf)
     if not pbf.exists():
         sys.exit(f"Error: file not found — {pbf}")
 
-    build_graph_streaming(pbf, with_coords=args.with_coords)
+    build_graph_streaming(pbf, with_coords=args.with_coords, landmark_k=args.landmark_k)

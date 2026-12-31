@@ -75,7 +75,6 @@ pooled = ConnectionPool(
 @asynccontextmanager
 async def lifespaned(app: FastAPI):
     pooled.open()
-
     try:
         yield
     finally:
@@ -328,8 +327,7 @@ def a_star(start1, end1, deadline=None, allow_restricted=False):
         return 0.0, [coordinates[start_x].tolist()]
 
     if allow_restricted:
-        result = _a_star_search(start_x, end_x, deadline, True)
-        return (OUT_OF_TIME, None) if result[0] is NO_ROUTE else result
+        return _a_star_search(start_x, end_x, deadline, True)
 
     # Primary pass: avoid fallback-access edges (private/destination). Reserve
     # half the remaining time for a fallback pass in case the destination is
@@ -341,10 +339,7 @@ def a_star(start1, end1, deadline=None, allow_restricted=False):
     if result[0] is not NO_ROUTE and result[0] is not OUT_OF_TIME:
         return result
 
-    result = _a_star_search(start_x, end_x, deadline, True)
-    if result[0] is NO_ROUTE:
-        return OUT_OF_TIME, None
-    return result
+    return _a_star_search(start_x, end_x, deadline, True)
 
 def _load_array(path, typecode):
     """Load a .npy file into a compact array.array (faster scalar indexing)."""
@@ -368,7 +363,14 @@ indptr = _load_array(".osm_cache/indptr.npy", "i") #4
 # Missing file = no fallback edges (old cache).
 try:
     _restricted = np.load(".osm_cache/restricted.npy").astype(np.uint8)
-    restricted = bytearray(_restricted.tobytes()) if len(_restricted) == len(data) else bytearray()
+    if len(_restricted) == len(data):
+        restricted = bytearray(_restricted.tobytes())
+    else:
+        print(
+            f"WARNING: restricted.npy has {len(_restricted)} entries but the graph has "
+            f"{len(data)} edges; ignoring fallback-access flags (stale cache?)."
+        )
+        restricted = bytearray()
 except FileNotFoundError:
     restricted = bytearray()
 #edge_distance = np.load(".osm_cache/edge_distance.npy", mmap_mode="r")
@@ -418,7 +420,7 @@ print("nodes:", int(shape[0]), "| directed edges:", len(data), "| avg degree: %.
 #start = 31935580 # (Aeroporto de Viracopos)
 #start = 1001568698 # (Residência Cidade Jardim)
 #start = 2368042870 # (Santa Bárbara Residence)
-start = 1871768924 # (Alameda Coinbra)
+start = 1871768924 # (Alameda Coimbra)
 #end = 4363722848 # (Saída Alpha 0)
 end = 245374595 # (Aeroporto de Guarulhos)
 #end = 4137343158 # (Fazenda Boa Vista)
@@ -502,6 +504,17 @@ def location_search(payload: RoutingRequest, response: Response, user: dict = De
                 "detail": f"Out of time. The limit for processing is {ROUTING_TIMEOUT_SECONDS * 1000:.0f}ms.",
             }
 
+        if total_eta is NO_ROUTE:
+            time2 = (monotonic() - time1) * 1000
+
+            return {
+                "total_distance": None,
+                "estimated_time_hours": None,
+                "routed": None,
+                "time_spent": f"{time2:.3f} ms",
+                "detail": "No route found.",
+            }
+
         total_distance = route_distance_km(routed)
         time_spent = monotonic() - time1
         return {
@@ -525,12 +538,20 @@ async def homepage():
 
 @app.get("/session/me")
 def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    sessioned = False
+    claims = {}
     if not turin_session:
         raise HTTPException(status_code=401,detail="Not authenticated")
 
     try:
         turin_sessioned = decrypt(turin_session)
         claims = auth.verify_session_cookie(turin_sessioned)
+
+        with pooled.connection() as conn:
+            rev = conn.execute("SELECT revocation FROM sessions WHERE session_id = %s", (sha256(turin_session),)).fetchone()
+
+        sessioned = bool(rev and rev[0] is False)
+
     except (
         auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
     ):
@@ -539,15 +560,19 @@ def get_me(turin_session: str | None = Cookie(default=None,alias="__Secure-turin
             detail="Invalid or expired session",
         ) from None
 
+    except Exception:
+        sessioned = "STATUS_UNKNOWN"
+
     return {
         "message": "Hello, " + (claims.get("name") or "User") + "!",
-        "uid": claims["uid"],
-        "email": claims.get("email") or "None",
-        "email_verified": claims.get("email_verified") or "None",
+        "uid": claims.get("uid", "None"),
+        "email": claims.get("email", "None"),
+        "email_verified": claims.get("email_verified", "None"),
         "login_method": claims.get("firebase", {}).get("sign_in_provider", None),
         "name": claims.get("name") or "User",
         "expiry": claims.get("exp", "-1"),
-        "picture": claims.get("picture")
+        "picture": claims.get("picture"),
+        "session_valid": sessioned,
     }
 
 @app.post("/auth/sessionLogin")
@@ -565,14 +590,21 @@ def session_login(payload: LoginRequest, response: Response):
         claimed = auth.verify_session_cookie(session_cookie)
         ad1 = encrypt(session_cookie)
         uidx = claimed.get("uid")
-        with pooled.connection() as conn:
-            if conn.execute("SELECT * FROM users WHERE user_id = %s", (uidx,)).fetchone() is None:
-                conn.execute("INSERT INTO users (user_id, email_hash) VALUES (%s, %s)",(uidx, sha256(claimed.get('email') or '[EMAIL]')))
+        if not uidx:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Token")
 
-            conn.execute("INSERT INTO sessions (user_id, session_id, expiry, revocation) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days', 'False')", (claimed.get('uid', 'none'), sha256(ad1),))
+        with pooled.connection() as conn:
+            conn.execute(
+                "INSERT INTO users (user_id, email_hash) VALUES (%s, %s) ON CONFLICT (user_id) DO NOTHING",
+                (uidx, sha256(claimed.get("email") or "[EMAIL]")),
+            )
+            conn.execute(
+                "INSERT INTO sessions (user_id, session_id, expiry, revocation) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days', 'False')",
+                (uidx, sha256(ad1)),
+            )
 
         response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
-        return {"status": "200 OK"}
+        return {"status": 200}
 
     except auth.InvalidIdTokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Token")
@@ -588,20 +620,22 @@ def session_logout(response: Response, turin_session: str | None = Cookie(defaul
         with pooled.connection() as conn:
             conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
 
-    return {"status": "200", "message": "Logged out successfully."}
+    return {"status": 200, "message": "Logged out successfully."}
 
 @app.get("/health")
 def return_health():
     return {"message": "200 OK"}
 
+# NOTE: The /api/terms/* endpoints are duplicated in turin_auth/c3.py.
+# Keep the two copies identical.
 @app.get("/api/terms/check")
 def check_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
     try:
         with pooled.connection() as conn:
             term1 = conn.execute("SELECT terms FROM users WHERE user_id = %s", (user.get("uid", "None"),)).fetchone()
-
-    except Exception:
-        raise HTTPException(status_code=403, detail="Unable to check Terms Service. Try again later.")
+    except Exception as e:
+        print(f"check_terms error: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="Unable to check Terms Service. Try again later.")
 
     if term1 is None:
         raise HTTPException(status_code=404, detail="User not found")
@@ -613,27 +647,18 @@ def check_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-
 
 @app.post("/api/terms/accept")
 def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
-    if not turin_session:
-        raise HTTPException(status_code=401,detail="Not authenticated, unable to accept Terms.")
-
     try:
         with pooled.connection() as conn:
-            conn.execute("UPDATE users SET terms = TRUE WHERE user_id = %s", (user.get("uid"),))
-            return {"message": "TERMS OK", "status": "200"}
-
-    except (
-        auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError,
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid or expired session",
-        ) from None
-
+            cur = conn.execute("UPDATE users SET terms = TRUE WHERE user_id = %s", (user.get("uid"),))
+            affected = cur.rowcount
     except Exception as e:
-        raise HTTPException(
-            status_code=400,
-            detail="Bad Request",
-        ) from None
+        print(f"accept_terms error: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="Unable to update Terms Service. Try again later.") from None
+
+    if affected == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    return {"message": "TERMS OK", "status": 200}
 
 try:
     a4 = time.monotonic()

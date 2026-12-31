@@ -10,4 +10,4 @@ RUN uv sync
 COPY . .
 ENV PATH="/app/.venv/bin:$PATH"
 
-CMD ["uv", "run", "uvicorn", "b4:app", "--host", "0.0.0.0", "--port", "8080", "--forwarded-allow-ips", "*"]
+CMD ["uv", "run", "uvicorn", "b5:app", "--host", "0.0.0.0", "--port", "8080", "--forwarded-allow-ips", "*"]
