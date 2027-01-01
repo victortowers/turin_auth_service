@@ -206,7 +206,7 @@ def a_star(start1, end1):
                 pathx = [(float(coordinates[r][0]), float(coordinates[r][1])) for r in row_path]
                 elapsed = time.perf_counter() - started
                 #hops = len(pathx)
-                print(f"{hops} Hops, {elapsed*1000:.4f}ms.")
+                #print(f"{hops} Hops, {elapsed*1000:.4f}ms.")
                 return time_travelled, pathx
             next_candidates, next_weights = return_node(current_row)
             for i in range(len(next_candidates)):
