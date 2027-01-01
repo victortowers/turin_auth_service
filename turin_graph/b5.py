@@ -322,7 +322,7 @@ async def require_auth(session_cookie: str | None = Cookie(default=None, alias="
     if not session_cookie:
         raise HTTPException(status_code=401, detail="Invalid session") from None
     try:
-        claims = auth.verify_session_cookie(decrypt(bytes.fromhex(session_cookie)))
+        claims = auth.verify_session_cookie(decrypt(session_cookie))
         return claims
     except Exception as exc:
         log("warning", "auth.session_invalid", error_type=type(exc).__name__)
@@ -344,7 +344,7 @@ def find_closest_node(lat, lon):
 )
 
 def location_search(payload: RoutingRequest, response: Response, user: dict = Depends(require_auth)):
-    request_started, outcome = monotonic(), "error"
+    request_started = monotonic()
     try:
         node_start, node_end = payload.node_start, payload.node_end
         if node_start > 10 ** 12 or node_end > 10 ** 12 or node_start < 1 or node_end < 1:
@@ -353,17 +353,13 @@ def location_search(payload: RoutingRequest, response: Response, user: dict = De
 
         total_eta, routed = a_star(node_start, node_end)
         if total_eta == "out_of_time":
-            outcome = "out_of_time"
             time2 = (monotonic() - time1) * 1000
             return {"total_distance": None, "estimated_time_hours": None, "routed": None, "time_spent": f"{time2:.3f} ms", "detail": "Out of time. The limit for processing is 4210ms."}
-        outcome, time_spent = "found", monotonic() - time1
+        time_spent =  monotonic() - time1
         return {"total_distance": 0, "estimated_time_seconds": total_eta, "estimated_time_hours": total_eta / 3600, "time_spent": time_spent, "routed": routed}
     except HTTPException as exc:
-        outcome = {400: "bad_request", 404: "invalid_nodes"}.get(exc.status_code, f"http_{exc.status_code}")
-        raise
+       raise
     except Exception as exc:
-        outcome = "error"
-        log("exception", "routing.error", error_type=type(exc).__name__, error=str(exc))
         raise HTTPException(status_code=500, detail=f"Routing failed: {type(exc).__name__}: {exc}")
     finally:
         elapsed = monotonic() - request_started
@@ -377,7 +373,7 @@ def get_me(turin_session: str | None = Cookie(default=None, alias="__Secure-turi
     if not turin_session:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
-        claims = auth.verify_session_cookie(decrypt(bytes.fromhex(turin_session)))
+        claims = auth.verify_session_cookie(decrypt(turin_session))
     except (auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError) as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
     return {"message": "Hello, " + claims.get("name", "User") + "!", "uid": claims["uid"], "email": claims.get("email", "None"), "email_verified": claims.get("email_verified", "None"), "login_method": claims.get("firebase", {}).get("sign_in_provider", None), "name": claims.get("name", "User"), "expiry": claims.get("exp", "-1"), "picture": claims.get("picture")}
@@ -413,6 +409,38 @@ def session_logout(response: Response, turin_session: str | None = Cookie(defaul
     with pooled.connection() as conn:
         conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
     return {"status": "200", "message": "Logged out successfully."}
+
+@app.get("/api/terms/check")
+def check_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    try:
+        with pooled.connection() as conn:
+            term1 = conn.execute("SELECT terms FROM users WHERE user_id = %s", (user.get("uid", "None"),)).fetchone()
+    except Exception as e:
+        print(f"check_terms error: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="Unable to check Terms Service. Try again later.")
+
+    if term1 is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    if term1[0] is False:
+        raise HTTPException(status_code=403, detail="Terms not accepted")
+
+    return {"message": "Terms have been accepted", "status": 200}
+
+@app.post("/api/terms/accept")
+def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+    try:
+        with pooled.connection() as conn:
+            cur = conn.execute("UPDATE users SET terms = TRUE WHERE user_id = %s", (user.get("uid"),))
+            affected = cur.rowcount
+    except Exception as e:
+        print(f"accept_terms error: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="Unable to update Terms Service. Try again later.") from None
+
+    if affected == 0:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    return {"message": "TERMS OK", "status": 200}
 
 @app.get("/health")
 def return_health():
