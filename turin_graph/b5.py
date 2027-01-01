@@ -204,7 +204,7 @@ def a_star(start1, end1):
                     cursor = parent[cursor]
                 row_path.reverse()
                 osm_path = [reverse_position(r) for r in row_path]
-                pathx = [(float(coordinates[r][0]), float(coordinates[r][1])) for r in osm_path]
+                pathx = [(float(coordinates[r][0]), float(coordinates[r][1])) for r in row_path]
                 elapsed = time.perf_counter() - started
                 hops = len(osm_path)
                 print(f"{hops} Hops, {elapsed*1000:.4f}ms.")
