@@ -324,8 +324,7 @@ async def require_auth(session_cookie: str | None = Cookie(default=None, alias="
     try:
         claims = auth.verify_session_cookie(decrypt(session_cookie))
         return claims
-    except Exception as exc:
-        log("warning", "auth.session_invalid", error_type=type(exc).__name__)
+    except Exception:
         raise HTTPException(status_code=401, detail="Invalid session") from None
 
 def find_closest_node(lat, lon):
