@@ -12,46 +12,6 @@ import firebase_admin, numpy as np, datetime, logging, secrets, hashlib, dotenv,
 
 MODULE_START = time.perf_counter()
 dotenv.load_dotenv()
-logger = logging.getLogger("turin")
-
-class JsonFormatter(logging.Formatter):
-    def __init__(self, service, version, environment):
-        super().__init__()
-        self.service, self.version, self.environment = service, version, environment
-    def format(self, record):
-        p = {
-            "timestamp": datetime.datetime.fromtimestamp(record.created, tz=datetime.timezone.utc).isoformat(),
-            "level": record.levelname,
-            "service": self.service,
-            "service_version": self.version,
-            "environment": self.environment,
-            "logger": record.name,
-            "event": record.getMessage(),
-        }
-        f = getattr(record, "fields", None)
-        if isinstance(f, dict):
-            p.update(f)
-        if record.exc_info:
-            p["exception"] = {
-                "type": record.exc_info[0].__name__ if record.exc_info[0] else None,
-                "message": str(record.exc_info[1]),
-            }
-        return json.dumps(p, ensure_ascii=False, default=str)
-
-logger.setLevel(getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO))
-logger.propagate = False
-for _h in list(logger.handlers):
-    logger.removeHandler(_h)
-_handler = logging.StreamHandler(sys.stdout)
-_handler.setFormatter(JsonFormatter(
-    os.getenv("OTEL_SERVICE_NAME", "turin-graph"),
-    os.getenv("SERVICE_VERSION") or os.getenv("K_REVISION") or os.getenv("GIT_SHA") or "unknown",
-    os.getenv("DEPLOYMENT_ENVIRONMENT") or os.getenv("ENVIRONMENT") or "production",
-))
-logger.addHandler(_handler)
-
-def log(level, event, **fields):
-    getattr(logger, level)(event, extra={"fields": fields} if fields else None)
 
 service_account_str = os.getenv("SERVICE_CREDENTIALS")
 def sha256(str1): return hashlib.sha256(str1.encode("utf-8")).hexdigest()
