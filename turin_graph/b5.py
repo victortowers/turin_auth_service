@@ -166,24 +166,25 @@ def a_star(start1, end1):
         try:
             start_x, end_x = find_position(start1), find_position(end1)
         except Exception:
-            raise HTTPException(status_code=404, detail="Invalid Start or End Nodes.") from None
+            raise HTTPException(status_code=404, detail="Invalid Start or End Nodes.")
 
         end_lat, end_lon = math.radians(coords_mv[end_x, 0]), math.radians(coords_mv[end_x, 1])
+
         d1 = straight_distance(start_x, end_lat, end_lon)
         print(f"Routing between {start_x} and {end_x}, distance about {d1:.3f}km.")
         pq, visited, parent, nodes_explored, deadlined = [], set(), {}, 0, time.monotonic() + 4.21
 
         lm_pairs = None
-        if LANDMARKS:
-            pairs = [(d, d[end_x]) for d in LANDMARKS if d[end_x] != ALT_INF]
-            if pairs:
-                lm_pairs = pairs
-                h_cache = {}
-                h_start = 0
-                for d, lt in lm_pairs:
-                    diff = (lt - d[start_x]) * ALT_SCALE - ALT_SCALE
-                    h_start = max(h_start, diff)
-                heapq.heappush(pq, (h_start * ALT_WEIGHT, 0.0, start_x, -1))
+        #if LANDMARKS:
+        #    pairs = [(d, d[end_x]) for d in LANDMARKS if d[end_x] != ALT_INF]
+        #    if pairs:
+        #        lm_pairs = pairs
+        #        h_cache = {}
+        #        h_start = 0
+       # #        for d, lt in lm_pairs:
+        #            diff = (lt - d[start_x]) * ALT_SCALE - ALT_SCALE
+        #            h_start = max(h_start, diff)
+        #        heapq.heappush(pq, (h_start * ALT_WEIGHT, 0.0, start_x, -1))
 
         if lm_pairs is None:
             h_cache = None
@@ -192,8 +193,10 @@ def a_star(start1, end1):
         while pq and time.monotonic() < deadlined:
             estimated, time_travelled, current_row, source_row = heapq.heappop(pq)
             nodes_explored += 1
+
             if current_row in visited:
                 continue
+
             visited.add(current_row)
             parent[current_row] = source_row
             if current_row == end_x:
@@ -205,28 +208,30 @@ def a_star(start1, end1):
                 row_path.reverse()
                 pathx = [(float(coordinates[r][0]), float(coordinates[r][1])) for r in row_path]
                 elapsed = time.perf_counter() - started
-                #hops = len(pathx)
-                #print(f"{hops} Hops, {elapsed*1000:.4f}ms.")
+                hops = len(row_path)
+                print(f"{hops} Hops, {elapsed*1000:.4f}ms.")
                 return time_travelled, pathx
+
             next_candidates, next_weights = return_node(current_row)
             for i in range(len(next_candidates)):
                 node_x = next_candidates[i]
                 if node_x in visited:
                     continue
+
                 new_time = time_travelled + next_weights[i]
-                if lm_pairs is not None:
-                    h = h_cache.get(node_x, -1)
-                    if h < 0:
-                        h = 0
-                        for d, lt in lm_pairs:
-                            diff = (lt - d[node_x]) * ALT_SCALE - ALT_SCALE
-                            h = max(h, diff)
-                        if len(h_cache) >= 50000:
-                            h_cache.clear()
-                        h_cache[node_x] = h
-                    est = new_time + h * ALT_WEIGHT
-                else:
-                    est = new_time + heuristic_1(node_x, end_lat, end_lon)
+                #if lm_pairs is not None:
+                #    h = h_cache.get(node_x, -1)
+                #    if h < 0:
+                #        h = 0
+                #        for d, lt in lm_pairs:
+                ##            diff = (lt - d[node_x]) * ALT_SCALE - ALT_SCALE
+                #            h = max(h, diff)
+                #        if len(h_cache) >= 50000:
+                #            h_cache.clear()
+                #        h_cache[node_x] = h
+                #    est = new_time + h * ALT_WEIGHT
+                #else:
+                est = new_time + heuristic_1(node_x, end_lat, end_lon)
                 heapq.heappush(pq, (est, new_time, node_x, current_row))
         elapsed = time.perf_counter() - started
         print("Unable to calculate a valid route.")
@@ -342,56 +347,71 @@ def find_closest_node(lat, lon):
     }
 )
 
-def location_search(payload: RoutingRequest, response: Response, user: dict = Depends(require_auth)):
+def location_search(payload: RoutingRequest, user: dict = Depends(require_auth)):
     request_started = monotonic()
+
     try:
         node_start, node_end = payload.node_start, payload.node_end
         if node_start > 10 ** 12 or node_end > 10 ** 12 or node_start < 1 or node_end < 1:
             raise HTTPException(status_code=400, detail="Bad request (Malformed request body)")
-        time1 = monotonic()
 
+        time1 = monotonic()
         total_eta, routed = a_star(node_start, node_end)
-        if total_eta == "out_of_time":
-            time2 = (monotonic() - time1) * 1000
-            return {"total_distance": None, "estimated_time_hours": None, "routed": None, "time_spent": f"{time2:.3f} ms", "detail": "Out of time. The limit for processing is 4210ms."}
-        time_spent =  monotonic() - time1
-        return {"total_distance": 0, "estimated_time_seconds": total_eta, "estimated_time_hours": total_eta / 3600, "time_spent": time_spent, "routed": routed}
-    except HTTPException as exc:
+
+        if total_eta == "TIMEOUT":
+            return {"total_distance": None, "estimated_time_hours": None, "routed": None, "time_spent": f"{(monotonic() - time1) * 1000:.3f} ms", "detail": "Out of time. The limit for processing is 4210ms."}
+        else:
+            return {"total_distance": 0, "estimated_time_seconds": total_eta, "estimated_time_hours": total_eta / 3600, "time_spent": f"{monotonic() - time1:.3f}", "routed": routed}
+    except HTTPException:
        raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Routing failed: {type(exc).__name__}: {exc}")
     finally:
         elapsed = monotonic() - request_started
+        print("Request Elapse Time: ", elapsed, " seconds")
 
 @app.get("/")
 async def homepage():
     return {"status": 200, "message": "You can try your cookies (and its validity) at [endpointx]/session/me"}
 
 @app.get("/session/me")
-def get_me(turin_session: str | None = Cookie(default=None, alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+def get_me(turin_session: str | None = Cookie(default=None, alias="__Secure-turin_session")):
     if not turin_session:
         raise HTTPException(status_code=401, detail="Not authenticated")
     try:
         claims = auth.verify_session_cookie(decrypt(turin_session))
+
+        with pooled.connection() as conn:
+            rev = conn.execute("SELECT revocation FROM sessions WHERE session_id = %s",(sha256(turin_session)))
+
+        sessioned = bool(rev and rev[0] is False)
     except (auth.InvalidSessionCookieError, auth.ExpiredSessionCookieError, auth.RevokedSessionCookieError) as exc:
         raise HTTPException(status_code=401, detail="Invalid or expired session") from None
-    return {"message": "Hello, " + claims.get("name", "User") + "!", "uid": claims["uid"], "email": claims.get("email", "None"), "email_verified": claims.get("email_verified", "None"), "login_method": claims.get("firebase", {}).get("sign_in_provider", None), "name": claims.get("name", "User"), "expiry": claims.get("exp", "-1"), "picture": claims.get("picture")}
+
+    return {"session_valid": sessioned, "message": "Hello, " + claims.get("name", "User") + "!", "uid": claims["uid"], "email": claims.get("email", "None"), "email_verified": claims.get("email_verified", "None"), "login_method": claims.get("firebase", {}).get("sign_in_provider", None), "name": claims.get("name", "User"), "expiry": claims.get("exp", "-1"), "picture": claims.get("picture")}
 
 @app.post("/auth/sessionLogin")
 def session_login(payload: LoginRequest, response: Response):
     id_token = payload.id_token
     try:
         decoded_claims = auth.verify_id_token(id_token, check_revoked=True)
-        if time.time() - decoded_claims.get("auth_time", 300) > 2 * 60:
+
+        if time.time() - decoded_claims.get("auth_time") > 5 * 60:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign-In is required")
-        expired_in = datetime.timedelta(days=7)
-        session_cookie = auth.create_session_cookie(id_token, expires_in=expired_in)
+
+        session_cookie = auth.create_session_cookie(id_token, expires_in=datetime.timedelta(days=7))
         claimed = auth.verify_session_cookie(session_cookie)
         ad1 = encrypt(session_cookie)
         with pooled.connection() as conn:
             conn.execute("INSERT INTO sessions (user_id, session_id, expiry, revocation) VALUES (%s, %s, CURRENT_TIMESTAMP + '7 Days', 'False')", (claimed.get("uid", "none"), sha256(ad1)))
-        response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
-        return {"status": "200 OK"}
+            rowd = conn.execute("SELECT * FROM sessions WHERE session_id = %s", (sha256(ad1))).fetchone()
+
+        if rowd:
+            response.set_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", value=ad1, max_age=int(expired_in.total_seconds()), httponly=True, secure=True, samesite="lax")
+            return {"status": "200 OK"}
+
+        else:
+            raise HTTPException(status_code=500, detail="Unable to create session")
 
     except auth.InvalidIdTokenError:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Token")
@@ -406,39 +426,46 @@ def session_login(payload: LoginRequest, response: Response):
 def session_logout(response: Response, turin_session: str | None = Cookie(default=None, alias="__Secure-turin_session")):
     response.delete_cookie(key="__Secure-turin_session", domain=".turinflow.com.br", httponly=True, secure=True, samesite="lax")
     with pooled.connection() as conn:
-        conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
-    return {"status": "200", "message": "Logged out successfully."}
+        cur1 = conn.execute("DELETE FROM sessions WHERE session_id = %s;", (sha256(turin_session),))
+        counted = cur1.rowcount()
+
+        if counted == 1:
+            return {"status": "200", "message": "Logged out successfully."}
+        else:
+            raise HTTPException(status_code=400, details="Unable to log out.")
+
 
 @app.get("/api/terms/check")
-def check_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+def check_terms(user: dict = Depends(require_auth)):
     try:
         with pooled.connection() as conn:
             term1 = conn.execute("SELECT terms FROM users WHERE user_id = %s", (user.get("uid", "None"),)).fetchone()
     except Exception as e:
-        print(f"check_terms error: {type(e).__name__}: {e}")
+        print(f"Unable to check Terms: {type(e).__name__}: {e}")
         raise HTTPException(status_code=503, detail="Unable to check Terms Service. Try again later.")
 
     if term1 is None:
         raise HTTPException(status_code=404, detail="User not found")
 
-    if term1[0] is False:
+    if term1[0] is True:
+        return {"message": "Terms have been accepted", "status": 200}
+    else:
         raise HTTPException(status_code=403, detail="Terms not accepted")
 
-    return {"message": "Terms have been accepted", "status": 200}
-
 @app.post("/api/terms/accept")
-def accept_terms(turin_session: str | None = Cookie(default=None,alias="__Secure-turin_session"), user: dict = Depends(require_auth)):
+def accept_terms(user: dict = Depends(require_auth)):
     try:
         with pooled.connection() as conn:
             cur = conn.execute("UPDATE users SET terms = TRUE WHERE user_id = %s", (user.get("uid"),))
             affected = cur.rowcount
     except Exception as e:
-        print(f"accept_terms error: {type(e).__name__}: {e}")
+        print(f"Error in accepting Terms: {type(e).__name__}: {e}")
         raise HTTPException(status_code=503, detail="Unable to update Terms Service. Try again later.") from None
 
     if affected == 0:
         raise HTTPException(status_code=404, detail="User not found")
-
+    if affected > 1:
+        raise HTTPException(status_code=503, detail="Multiple database entries were changed. Review any changes and make sure users are non-duplicated.")
     return {"message": "TERMS OK", "status": 200}
 
 @app.get("/health")
