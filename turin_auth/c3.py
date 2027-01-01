@@ -133,7 +133,7 @@ def session_login(payload: LoginRequest, response: Response):
 
         with pooled.connection() as conn:
             conn.execute(
-                "INSERT INTO users (user_id, email_hash) VALUES (%s, %s) ON CONFLICT (user_id) DO NOTHING",
+                "INSERT INTO users (user_id, email_hash) VALUES (%s, %s)",
                 (uidx, sha256(claimed.get("email") or "[EMAIL]")),
             )
             conn.execute(
