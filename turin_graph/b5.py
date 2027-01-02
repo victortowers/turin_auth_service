@@ -108,10 +108,10 @@ def node_coordinates(node_psx): return coordinates[node_psx]
 def radians(dict1): return np.radians(dict1)
 
 def heuristic(node_idx, lat2, lon2):
-    return (straight_distance(node_idx, lat2, lon2) / 95) * 3600
+    return (straight_distance(node_idx, lat2, lon2) / 60) * 3600
 
 def heuristic_1(node_idx, lat2, lon2):
-    return (straight_distance(node_idx, lat2, lon2) / 25) * 3600
+    return (straight_distance(node_idx, lat2, lon2) / 45) * 3600
 
 def straight_distance(node_idx, lat2, lon2):
     lat1, lon1 = math.radians(coords_mv[node_idx, 0]), math.radians(coords_mv[node_idx, 1])
@@ -133,22 +133,7 @@ def a_star(start1, end1):
         d1 = straight_distance(start_x, end_lat, end_lon)
         print(f"Routing between {start_x} and {end_x}, distance about {d1:.3f}km.")
         pq, visited, parent, nodes_explored, deadlined = [], set(), {}, 0, time.monotonic() + 4.21
-
-        lm_pairs = None
-        #if LANDMARKS:
-        #    pairs = [(d, d[end_x]) for d in LANDMARKS if d[end_x] != ALT_INF]
-        #    if pairs:
-        #        lm_pairs = pairs
-        #        h_cache = {}
-        #        h_start = 0
-       # #        for d, lt in lm_pairs:
-        #            diff = (lt - d[start_x]) * ALT_SCALE - ALT_SCALE
-        #            h_start = max(h_start, diff)
-        #        heapq.heappush(pq, (h_start * ALT_WEIGHT, 0.0, start_x, -1))
-
-        if lm_pairs is None:
-            h_cache = None
-            heapq.heappush(pq, (d1, 0.0, start_x, -1))
+        heapq.heappush(pq, (d1, 0.0, start_x, -1))
 
         while pq and time.monotonic() < deadlined:
             estimated, time_travelled, current_row, source_row = heapq.heappop(pq)
@@ -179,18 +164,6 @@ def a_star(start1, end1):
                     continue
 
                 new_time = time_travelled + next_weights[i]
-                #if lm_pairs is not None:
-                #    h = h_cache.get(node_x, -1)
-                #    if h < 0:
-                #        h = 0
-                #        for d, lt in lm_pairs:
-                ##            diff = (lt - d[node_x]) * ALT_SCALE - ALT_SCALE
-                #            h = max(h, diff)
-                #        if len(h_cache) >= 50000:
-                #            h_cache.clear()
-                #        h_cache[node_x] = h
-                #    est = new_time + h * ALT_WEIGHT
-                #else:
                 est = new_time + heuristic_1(node_x, end_lat, end_lon)
                 heapq.heappush(pq, (est, new_time, node_x, current_row))
         elapsed = time.perf_counter() - started
@@ -246,7 +219,7 @@ except FileNotFoundError:
     pass
 
 start, end = 1871768924, 37354829
-ALT_WEIGHT, ALT_SCALE, ALT_INF = 3, 2, 65535
+ALT_WEIGHT, ALT_SCALE, ALT_INF = 1, 1, 8192
 # LANDMARK_MODE: "auto" = use landmarks when available, else straight-line heuristic;
 #                "on"   = require landmarks (startup fails if missing);
 #                "off"  = never load landmarks (always straight-line heuristic).
